@@ -33,6 +33,7 @@ public class StudentPayload {
      * The database id of the step the student is working on.
      */
     private int stepId;
+    private int pendingStepId;
 
     /**
      * Which of the three computational models the student selected a component
@@ -47,7 +48,7 @@ public class StudentPayload {
      * The id of the component the student selected, within the representation
      * named above.
      */
-    private int selectedComponentId;
+    private Integer selectedComponentId;
 
     /**
      * Which hint of the step's hints the student is asking for.
@@ -77,6 +78,10 @@ public class StudentPayload {
         this.stepId = stepId;
     }
 
+    public int getPendingStepId() { return pendingStepId; }
+
+    public void setPendingStepId(int pendingStepId) { this.pendingStepId = pendingStepId; }
+
     public RepresentationKind getRepresentation() {
         return representation;
     }
@@ -85,7 +90,7 @@ public class StudentPayload {
         this.representation = representation;
     }
 
-    public int getSelectedComponentId() {
+    public Integer getSelectedComponentId() {
         return selectedComponentId;
     }
 

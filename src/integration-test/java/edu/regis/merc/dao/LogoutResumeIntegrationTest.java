@@ -12,10 +12,14 @@ import edu.regis.merc.model.RepresentationKind;
 import edu.regis.merc.model.SignInRequest;
 import edu.regis.merc.model.Task;
 import edu.regis.merc.model.TutoringSession;
+import edu.regis.merc.err.NonRecoverableException;
+import edu.regis.merc.svc.AccountSvc;
 import edu.regis.merc.svc.ClientRequest;
 import edu.regis.merc.svc.MercTutor;
 import edu.regis.merc.svc.ServerRequestType;
+import edu.regis.merc.svc.SessionSvc;
 import edu.regis.merc.svc.StudentPayload;
+import edu.regis.merc.svc.StudentModelSvc;
 import edu.regis.merc.svc.TutorReply;
 import edu.regis.merc.view.act.SignInAction;
 import java.sql.Connection;
@@ -25,6 +29,9 @@ import java.sql.ResultSet;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
 /** Real authentication and persisted progress, without sockets or native Swing windows. */
@@ -57,11 +64,15 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
         }
 
         private TutorReply request(ServerRequestType type, String token, String data) {
+            return request(new MercTutor(), type, token, data);
+        }
+
+        private TutorReply request(MercTutor tutor, ServerRequestType type, String token, String data) {
             ClientRequest request = new ClientRequest(type);
             request.setUserId(user);
             request.setSecurityToken(token);
             request.setData(data);
-            return new MercTutor().request(request);
+            return tutor.request(request);
         }
 
         private void assertStoredToken(String expected) throws Exception {
@@ -72,6 +83,22 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
         private void assertRejected(String token) {
             assertEquals(":ERR", request(ServerRequestType.REQUEST_HINT, token, "{\"stepId\":50,\"hintIndex\":0}").getStatus());
         }
+    }
+
+    @Test public void malformedSubmissionsLeavePersistedAttemptsUnchanged() throws Exception {
+        Fixture f = new Fixture();
+        TutoringSession current = f.login();
+        PendingStep step = current.currentTask().currentStep();
+        String occurrence = "\"stepId\":50,\"pendingStepId\":" + step.getId();
+        for (String data : List.of("{", "null", "{" + occurrence + "}",
+                "{" + occurrence + ",\"representation\":\"LAMBDA_CALCULUS\"}",
+                "{" + occurrence + ",\"selectedComponentId\":999}")) {
+            assertEquals(":ERR", f.request(ServerRequestType.COMPLETED_STEP, current.getSecurityToken(), data).getStatus());
+        }
+        TutoringSession saved = sessions.retrieve(f.user);
+        assertPosition(saved, 50, 10);
+        assertEquals(0, saved.currentTask().currentStep().getIncorrectAttempts());
+        assertFalse(saved.currentTask().currentStep().isCompleted());
     }
 
     @Test public void logoutLoginRestoresEveryStepAndCompletesTheSeededUnit() throws Exception {
@@ -96,6 +123,7 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
         for (int i = 0; i < steps.length; i++) {
             assertEquals(steps[i], current.currentTask().currentStep().getStep().getId());
             StudentPayload payload = new StudentPayload(steps[i]);
+            payload.setPendingStepId(current.currentTask().currentStep().getId());
             payload.setRepresentation(RepresentationKind.LAMBDA_CALCULUS);
             payload.setSelectedComponentId(answers[i]);
             TutorReply reply = f.request(ServerRequestType.COMPLETED_STEP, current.getSecurityToken(), gson.toJson(payload));
@@ -126,6 +154,180 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
                 while (result.next()) completed.add(result.getInt(1));
             }
             assertEquals(List.of(50, 51, 52, 53, 54, 55, 56), completed);
+        }
+    }
+
+    @Test public void allowancesPersistAndFreshOccurrencesStartAtZero() throws Exception {
+        Fixture f = new Fixture();
+        TutoringSession current = f.login();
+        assertEquals(3, current.currentTask().currentStep().getAttemptsRemaining());
+        assertEquals(2, current.currentTask().currentStep().getHintsRemaining());
+        String firstToken = current.getSecurityToken();
+        TutorReply firstHint = stepRequest(f, current, ServerRequestType.REQUEST_HINT, null);
+        assertEquals("Hint", firstHint.getStatus());
+        assertTrue(firstHint.getData().contains("first variable"));
+        assertEquals(1, firstHint.getRemainingAllowance());
+        assertEquals("Incorrect", stepRequest(f, current, ServerRequestType.COMPLETED_STEP, 999).getStatus());
+
+        assertEquals("LoggedOut", f.request(ServerRequestType.LOGOUT, firstToken, "").getStatus());
+        assertEquals(":ERR", stepRequest(f, current, ServerRequestType.REQUEST_HINT, null).getStatus());
+        current = f.login();
+        PendingStep restored = current.currentTask().currentStep();
+        assertEquals(1, restored.getIncorrectAttempts());
+        assertEquals(1, restored.getCurrentHintIndex());
+        assertEquals(2, restored.getAttemptsRemaining());
+        assertEquals(1, restored.getHintsRemaining());
+
+        TutorReply secondHint = stepRequest(f, current, ServerRequestType.REQUEST_HINT, null);
+        assertEquals("Hint", secondHint.getStatus());
+        assertTrue(secondHint.getData().contains("letter s"));
+        assertEquals(0, secondHint.getRemainingAllowance());
+        assertEquals("NoneLeft", stepRequest(f, current, ServerRequestType.REQUEST_HINT, null).getStatus());
+
+        TutorReply correct = stepRequest(f, current, ServerRequestType.COMPLETED_STEP, 101);
+        assertEquals("Success", correct.getStatus());
+        assertEquals(":ERR", stepRequest(f, current, ServerRequestType.REQUEST_HINT, null).getStatus());
+        assertEquals(":ERR", stepRequest(f, current, ServerRequestType.COMPLETED_STEP, 999).getStatus());
+        TutoringSession saved = sessions.retrieve(f.user);
+        assertPosition(saved, 51, 10);
+        assertEquals(0, saved.currentTask().currentStep().getIncorrectAttempts());
+        assertEquals(0, saved.currentTask().currentStep().getCurrentHintIndex());
+        try (Connection conn = DriverManager.getConnection(MySqlDAO.getURL());
+                PreparedStatement stmt = conn.prepareStatement(
+                        "SELECT IncorrectAttempts, CurrentHintIndex FROM PendingStep WHERE Id = ?")) {
+            stmt.setInt(1, restored.getId());
+            try (ResultSet rows = stmt.executeQuery()) {
+                assertTrue(rows.next());
+                assertEquals(1, rows.getInt(1), "A correct answer must not consume an attempt");
+                assertEquals(2, rows.getInt(2));
+            }
+        }
+    }
+
+    @Test public void concurrentRequestsCannotExceedEitherAllowance() throws Exception {
+        Fixture f = new Fixture();
+        TutoringSession current = f.login();
+        for (int i = 0; i < 2; i++) {
+            assertEquals("Incorrect", stepRequest(f, current, ServerRequestType.COMPLETED_STEP, 999).getStatus());
+        }
+        assertEquals("Hint", stepRequest(f, current, ServerRequestType.REQUEST_HINT, null).getStatus());
+        try (var requests = Executors.newFixedThreadPool(2)) {
+            var firstAttempt = requests.submit(() -> stepRequest(f, current, ServerRequestType.COMPLETED_STEP, 999));
+            var secondAttempt = requests.submit(() -> stepRequest(f, current, ServerRequestType.COMPLETED_STEP, 999));
+            assertEquals("AttemptsExceeded", firstAttempt.get(10, TimeUnit.SECONDS).getStatus());
+            assertEquals("AttemptsExceeded", secondAttempt.get(10, TimeUnit.SECONDS).getStatus());
+            var firstHint = requests.submit(() -> stepRequest(f, current, ServerRequestType.REQUEST_HINT, null));
+            var secondHint = requests.submit(() -> stepRequest(f, current, ServerRequestType.REQUEST_HINT, null));
+            List<String> statuses = new ArrayList<>(List.of(firstHint.get(10, TimeUnit.SECONDS).getStatus(),
+                    secondHint.get(10, TimeUnit.SECONDS).getStatus()));
+            statuses.sort(String::compareTo);
+            assertEquals(List.of("Hint", "NoneLeft"), statuses);
+        }
+        assertEquals("AttemptsExceeded", stepRequest(f, current, ServerRequestType.COMPLETED_STEP, 101).getStatus());
+        PendingStep stale = current.currentTask().currentStep();
+        stale.setIsCompleted(true);
+        assertTrue(current.currentTask().advanceStep());
+        assertEquals(SessionSvc.SubmissionSave.EXHAUSTED,
+                sessions.saveCorrectStep(current, stale, current.getSecurityToken(), 3));
+        TutoringSession saved = sessions.retrieve(f.user);
+        assertPosition(saved, 50, 10);
+        assertEquals(3, saved.currentTask().currentStep().getIncorrectAttempts());
+        assertEquals(2, saved.currentTask().currentStep().getCurrentHintIndex());
+        assertFalse(saved.currentTask().currentStep().isCompleted());
+    }
+
+    private TutorReply stepRequest(Fixture f, TutoringSession session, ServerRequestType type, Integer answer) {
+        return stepRequest(new MercTutor(), f, session, type, answer);
+    }
+
+    private TutorReply stepRequest(MercTutor tutor, Fixture f, TutoringSession session,
+            ServerRequestType type, Integer answer) {
+        PendingStep step = session.currentTask().currentStep();
+        StudentPayload payload = new StudentPayload(step.getStep().getId());
+        payload.setPendingStepId(step.getId());
+        payload.setHintIndex(999); // The server must ignore the client index.
+        if (answer != null) {
+            payload.setRepresentation(RepresentationKind.LAMBDA_CALCULUS);
+            payload.setSelectedComponentId(answer);
+        }
+        return f.request(tutor, type, session.getSecurityToken(), gson.toJson(payload));
+    }
+
+    @Test public void correctSubmissionWinningTheRaceLeavesTheFinalAttemptUnspent() throws Exception {
+        raceFinalAttempt(true);
+    }
+
+    @Test public void finalIncorrectSubmissionWinningTheRaceBlocksTheCorrectAnswer() throws Exception {
+        raceFinalAttempt(false);
+    }
+
+    private void raceFinalAttempt(boolean correctFirst) throws Exception {
+        Fixture f = new Fixture();
+        TutoringSession current = f.login();
+        assertEquals("Incorrect", stepRequest(f, current, ServerRequestType.COMPLETED_STEP, 999).getStatus());
+        assertEquals("Incorrect", stepRequest(f, current, ServerRequestType.COMPLETED_STEP, 999).getStatus());
+
+        CountDownLatch atWrite = new CountDownLatch(2);
+        CountDownLatch firstWriteFinished = new CountDownLatch(1);
+        // Both handlers must reach persistence before either can write. The writes themselves use MySQL.
+        SessionDAO orderedWrites = new SessionDAO() {
+            @Override public SubmissionSave saveCorrectStep(TutoringSession session, PendingStep answered,
+                    String token, int attemptLimit) throws NonRecoverableException {
+                try {
+                    awaitTurn(correctFirst);
+                    return super.saveCorrectStep(session, answered, token, attemptLimit);
+                } finally {
+                    if (correctFirst) firstWriteFinished.countDown();
+                }
+            }
+
+            @Override public StepUsage consumeStepAllowance(int sessionId, PendingStep step,
+                    String token, StepCounter counter, int limit) throws NonRecoverableException {
+                try {
+                    awaitTurn(!correctFirst);
+                    return super.consumeStepAllowance(sessionId, step, token, counter, limit);
+                } finally {
+                    if (!correctFirst) firstWriteFinished.countDown();
+                }
+            }
+
+            private void awaitTurn(boolean first) {
+                atWrite.countDown();
+                await(atWrite);
+                if (!first) await(firstWriteFinished);
+            }
+        };
+        var constructor = MercTutor.class.getDeclaredConstructor(SessionSvc.class, AccountSvc.class, StudentModelSvc.class);
+        constructor.setAccessible(true);
+        MercTutor correctTutor = constructor.newInstance(orderedWrites, null, null);
+        MercTutor incorrectTutor = constructor.newInstance(orderedWrites, null, null);
+        try (var requests = Executors.newFixedThreadPool(2)) {
+            var correct = requests.submit(() -> stepRequest(correctTutor, f, current, ServerRequestType.COMPLETED_STEP, 101));
+            var wrong = requests.submit(() -> stepRequest(incorrectTutor, f, current, ServerRequestType.COMPLETED_STEP, 999));
+            assertEquals(correctFirst ? "Success" : "AttemptsExceeded", correct.get(15, TimeUnit.SECONDS).getStatus());
+            assertEquals(correctFirst ? ":ERR" : "AttemptsExceeded", wrong.get(15, TimeUnit.SECONDS).getStatus());
+        }
+
+        TutoringSession saved = sessions.retrieve(f.user);
+        assertPosition(saved, correctFirst ? 51 : 50, 10);
+        assertEquals(correctFirst ? 0 : 3, saved.currentTask().currentStep().getIncorrectAttempts());
+        try (Connection conn = DriverManager.getConnection(MySqlDAO.getURL());
+                PreparedStatement stmt = conn.prepareStatement("SELECT IncorrectAttempts, IsCompleted FROM PendingStep WHERE Id = ?")) {
+            stmt.setInt(1, current.currentTask().currentStep().getId());
+            try (ResultSet rows = stmt.executeQuery()) {
+                assertTrue(rows.next());
+                assertEquals(correctFirst ? 2 : 3, rows.getInt(1));
+                assertEquals(correctFirst, rows.getBoolean(2));
+            }
+        }
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(10, TimeUnit.SECONDS), "Both submissions must reach the guarded write");
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(ex);
         }
     }
 

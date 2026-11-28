@@ -17,6 +17,27 @@ class TlsConfigTest {
         return file.toString();
     }
 
+    @Test void tutoringLimitsDefaultAndAllowServerOverridesIncludingZero() throws Exception {
+        ServerConfig defaults = new ServerConfig();
+        assertEquals(3, defaults.getMaxIncorrectAttempts());
+        assertEquals(2, defaults.getMaxHints());
+        String overrides = file("tutoring.maxIncorrectAttempts=0\ntutoring.maxHints=5\n");
+        ServerConfig config = new ServerConfig(overrides);
+        assertEquals(0, config.getMaxIncorrectAttempts());
+        assertEquals(5, config.getMaxHints());
+        assertThrows(IllegalArgumentException.class, () -> new ClientConfig(overrides));
+    }
+
+    @Test void invalidTutoringLimitsFailAtStartup() throws Exception {
+        for (String key : new String[] {"tutoring.maxIncorrectAttempts", "tutoring.maxHints"}) {
+            for (String value : new String[] {"", "-1", "invalid", "2147483648"}) {
+                String path = file(key + "=" + value);
+                IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new ServerConfig(path));
+                assertTrue(ex.getMessage().contains(key));
+            }
+        }
+    }
+
     @Test void defaultsPreservePlaintextAndTlsSelects53641() throws Exception {
         assertFalse(new ClientConfig().isTls());
         assertEquals(53640, new ClientConfig().getPort());

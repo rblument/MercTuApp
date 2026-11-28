@@ -269,8 +269,14 @@ class LogoutViewTest {
             edu.regis.merc.model.PendingTask pending = new edu.regis.merc.model.PendingTask(task);
             pending.setCurrentStep(new edu.regis.merc.model.PendingStep(500 + i, step));
             pending.currentStep().setIsCompleted(i == statuses.length - 1);
+            boolean restoredExhausted = i == 1;
+            if (restoredExhausted) {
+                pending.currentStep().setAttemptsRemaining(0);
+                pending.currentStep().setHintsRemaining(1);
+            }
             returned.addTask(pending);
             TutorReply reply = new TutorReply(statuses[i], gson.toJson(returned));
+            boolean checkAllowances = i == 0;
             SwingUtilities.invokeAndWait(() -> {
                 view.setSessionListener(owner::set);
                 view.applySession(reply);
@@ -279,6 +285,23 @@ class LogoutViewTest {
                 assertEquals("server-token", owner.get().getSecurityToken());
                 assertEquals(returned.currentTask().currentStep().isCompleted(),
                         owner.get().currentTask().currentStep().isCompleted());
+                if (restoredExhausted) {
+                    assertFalse(button(view, "Submit").isEnabled());
+                    assertTrue(button(view, "Show Answer").isEnabled());
+                    assertTrue(button(view, "Hint").isEnabled());
+                }
+                if (checkAllowances) {
+                    TutorReply attempts = new TutorReply("AttemptsExceeded");
+                    attempts.setRemainingAllowance(0);
+                    view.applyAllowance(attempts, false);
+                    assertFalse(button(view, "Submit").isEnabled());
+                    assertTrue(button(view, "Show Answer").isEnabled());
+                    assertTrue(button(view, "Hint").isEnabled());
+                    TutorReply hints = new TutorReply("Hint");
+                    hints.setRemainingAllowance(0);
+                    view.applyAllowance(hints, true);
+                    assertFalse(button(view, "Hint").isEnabled());
+                }
             });
         }
         SwingUtilities.invokeAndWait(view::logout);

@@ -24,11 +24,16 @@ public abstract class Config {
             }
         }
         for (String key : props.stringPropertyNames()) {
-            if (!key.equals("server.host") && !key.equals("server.port") && !key.equals("server.tls")) {
+            if (!key.equals("server.host") && !key.equals("server.port") && !key.equals("server.tls")
+                    && !acceptsAdditionalKey(key)) {
                 throw new IllegalArgumentException("Unknown transport configuration key '" + key + "'. Use server.host, server.port, or server.tls; "
                         + "pass JSSE store settings as JVM properties.");
             }
         }
+    }
+
+    protected boolean acceptsAdditionalKey(String key) {
+        return false;
     }
 
     /** TLS is opt-in; key and trust stores use standard JSSE JVM properties. */

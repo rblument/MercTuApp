@@ -64,17 +64,25 @@ public class MercServer implements Runnable {
 
     /** Socket factories selected and validated during startup. */
     private final TransportSockets sockets;
+    private final int maxIncorrectAttempts;
+    private final int maxHints;
 
     public MercServer() throws IOException {
         this(new ServerConfig());
     }
 
     public MercServer(ServerConfig config) throws IOException {
-        this(TransportSockets.create(config));
+        this(TransportSockets.create(config), config.getMaxIncorrectAttempts(), config.getMaxHints());
     }
 
     MercServer(TransportSockets sockets) {
+        this(sockets, ServerConfig.DEFAULT_MAX_INCORRECT_ATTEMPTS, ServerConfig.DEFAULT_MAX_HINTS);
+    }
+
+    private MercServer(TransportSockets sockets, int maxIncorrectAttempts, int maxHints) {
         this.sockets = java.util.Objects.requireNonNull(sockets);
+        this.maxIncorrectAttempts = maxIncorrectAttempts;
+        this.maxHints = maxHints;
     }
 
     /** Bind before launching the server thread so startup errors reach the caller. */
@@ -215,7 +223,7 @@ public class MercServer implements Runnable {
         public MercTuConnection(Socket client) {
             this.client = client;
 
-            tutor = new MercTutor();
+            tutor = new MercTutor(null, null, null, maxIncorrectAttempts, maxHints);
         }
 
         /**
