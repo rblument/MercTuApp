@@ -1,6 +1,7 @@
 package edu.regis.merc.view;
 
 import edu.regis.merc.model.Account;
+import edu.regis.merc.model.RepresentationKind;
 import edu.regis.merc.model.Student;
 import edu.regis.merc.model.TutoringSession;
 import edu.regis.merc.svc.ClientRequest;
@@ -9,10 +10,12 @@ import edu.regis.merc.svc.TutorReply;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import javax.swing.SwingUtilities;
+import javax.swing.JTextArea;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -45,6 +48,81 @@ class LogoutViewTest {
             try { model.set(result.get(), saved); } catch (IllegalAccessException ex) { throw new AssertionError(ex); }
         });
         return result.get();
+    }
+
+    @Test void lostSubmissionReplyRequiresSignInEvenAfterFailedLogout() throws Exception {
+        AtomicInteger submissions = new AtomicInteger();
+        AtomicInteger logouts = new AtomicInteger();
+        TutoringSessionView view = view(request -> {
+            if (request.getRequestType() == ServerRequestType.COMPLETED_STEP) {
+                submissions.incrementAndGet();
+                return TutorReply.connectionFailure();
+            }
+            assertEquals(ServerRequestType.LOGOUT, request.getRequestType());
+            return logouts.incrementAndGet() == 1 ? new TutorReply(":ERR") : new TutorReply("LoggedOut");
+        });
+        TutoringSession original = sessionAt(50, "original-token");
+        AtomicReference<TutoringSession> owner = new AtomicReference<>();
+        var select = TutoringSessionView.class.getDeclaredMethod("recordSelection", RepresentationKind.class, int.class);
+        select.setAccessible(true);
+        SwingUtilities.invokeAndWait(() -> {
+            view.setSessionListener(owner::set);
+            view.setModel(original);
+            try {
+                select.invoke(view, RepresentationKind.LAMBDA_CALCULUS, 101);
+            } catch (ReflectiveOperationException ex) {
+                throw new AssertionError(ex);
+            }
+            button(view, "Submit").doClick(0);
+            assertSame(original, view.getModel());
+            assertSame(original, owner.get());
+            assertFalse(original.currentTask().currentStep().isCompleted());
+            assertRecoveryState(view);
+            button(view, "Submit").doClick(0);
+            assertEquals(1, submissions.get());
+            button(view, "Logout").doClick(0);
+        });
+
+        await(() -> error.get() != null && button(view, "Logout").isEnabled());
+        SwingUtilities.invokeAndWait(() -> {
+            assertSame(original, view.getModel());
+            assertRecoveryState(view);
+            button(view, "Logout").doClick(0);
+        });
+        await(returnedToSignIn::get);
+        SwingUtilities.invokeAndWait(() -> {
+            assertNull(view.getModel());
+            TutoringSession restored = sessionAt(51, "rotated-token");
+            view.setModel(restored);
+            assertSame(restored, owner.get());
+            assertEquals(restored.getCurrentInstructions(), instructions(view).getText());
+            for (String label : new String[] {"Submit", "Hint", "Show Answer", "Logout"}) {
+                assertTrue(button(view, label).isEnabled(), label);
+            }
+        });
+        assertEquals(1, submissions.get());
+        assertEquals(2, logouts.get());
+    }
+
+    private void assertRecoveryState(TutoringSessionView view) {
+        for (String label : new String[] {"Submit", "Hint", "Show Answer"}) {
+            assertFalse(button(view, label).isEnabled(), label);
+        }
+        assertTrue(button(view, "Logout").isEnabled());
+        assertEquals("The server may have saved your progress. Restore the connection, then log out "
+                + "and sign in again to load your saved position.\n\n" + view.getModel().getCurrentInstructions(),
+                instructions(view).getText());
+    }
+
+    private JTextArea instructions(java.awt.Container container) {
+        for (java.awt.Component child : container.getComponents()) {
+            if (child instanceof JTextArea area) return area;
+            if (child instanceof java.awt.Container nested) {
+                JTextArea area = instructions(nested);
+                if (area != null) return area;
+            }
+        }
+        return null;
     }
 
     @Test void logoutRunsOffEdtAndClearsSessionOnlyAfterConfirmation() throws Exception {
@@ -258,18 +336,8 @@ class LogoutViewTest {
         String[] statuses = {"Success", "TaskComplete", "ProblemComplete", "UnitComplete"};
         for (int i = 0; i < statuses.length; i++) {
             int stepId = 51 + i;
-            TutoringSession returned = new TutoringSession(new Student(new Account("student@example.com")));
-            returned.setSecurityToken("server-token");
-            edu.regis.merc.model.Problem problem = new edu.regis.merc.model.Problem(1);
-            edu.regis.merc.model.Task task = new edu.regis.merc.model.Task(11);
-            edu.regis.merc.model.Step step = new edu.regis.merc.model.Step(stepId);
-            task.addStep(step);
-            problem.addTask(task);
-            returned.setProblem(problem);
-            edu.regis.merc.model.PendingTask pending = new edu.regis.merc.model.PendingTask(task);
-            pending.setCurrentStep(new edu.regis.merc.model.PendingStep(500 + i, step));
-            pending.currentStep().setIsCompleted(i == statuses.length - 1);
-            returned.addTask(pending);
+            TutoringSession returned = sessionAt(stepId, "server-token");
+            returned.currentTask().currentStep().setIsCompleted(i == statuses.length - 1);
             TutorReply reply = new TutorReply(statuses[i], gson.toJson(returned));
             SwingUtilities.invokeAndWait(() -> {
                 view.setSessionListener(owner::set);
@@ -279,12 +347,30 @@ class LogoutViewTest {
                 assertEquals("server-token", owner.get().getSecurityToken());
                 assertEquals(returned.currentTask().currentStep().isCompleted(),
                         owner.get().currentTask().currentStep().isCompleted());
+                assertTrue(button(view, "Submit").isEnabled());
+                assertEquals(returned.getCurrentInstructions(), instructions(view).getText());
             });
         }
         SwingUtilities.invokeAndWait(view::logout);
         await(returnedToSignIn::get);
         assertEquals("server-token", sent.get().getSecurityToken());
         assertFalse(exited.get());
+    }
+
+    private TutoringSession sessionAt(int stepId, String token) {
+        TutoringSession session = new TutoringSession(new Student(new Account("student@example.com")));
+        session.setSecurityToken(token);
+        edu.regis.merc.model.Problem problem = new edu.regis.merc.model.Problem(1);
+        edu.regis.merc.model.Task task = new edu.regis.merc.model.Task(11);
+        edu.regis.merc.model.Step step = new edu.regis.merc.model.Step(stepId);
+        step.setPrompt("Question " + stepId);
+        task.addStep(step);
+        problem.addTask(task);
+        session.setProblem(problem);
+        edu.regis.merc.model.PendingTask pending = new edu.regis.merc.model.PendingTask(task);
+        pending.setCurrentStep(new edu.regis.merc.model.PendingStep(500 + stepId, step));
+        session.addTask(pending);
+        return session;
     }
 
     private javax.swing.JButton button(java.awt.Container container, String text) {
