@@ -31,6 +31,8 @@ import java.util.List;
  *
  * <p>A left hand side uses the same grammar, limited to a name with an
  * optional list of distinct variable names (see {@link #parseLeftHandSide}).
+ * Unlike an application, that list may be empty, so "c" and "c()" both
+ * define a function with no parameters.
  *
  * <p>Not thread safe: a parser tracks its position in the input, so each
  * parse needs its own instance.
@@ -43,6 +45,14 @@ public class MuParser {
     private int position;
 
     /**
+     * Whether an argument list may be empty. Only a left hand side allows it:
+     * LeftHandSide.toString() writes a function with no parameters as "c()",
+     * which is the form MuFunctionDAO stores, while an application on the
+     * right hand side always passes at least one argument.
+     */
+    private boolean allowEmptyArguments;
+
+    /**
      * Given the right hand side of an Expression, parse the internal expressions.
      *
      * @param rhs the right hand side of a Mu function
@@ -50,27 +60,13 @@ public class MuParser {
      * @throws MuParseException throws on null, empty, or syntax it can't parse
      */
     public MuExpression parse(String rhs) throws MuParseException {
-        if (rhs == null || rhs.isEmpty()) {
-            throw new MuParseException("Mu Expression cannot be null or empty!");
-        }
-
-        input = rhs;
-        position = 0;
-
-        MuExpression expr = parseMuExpression();
-        skipWhitespace();
-
-        if (position < input.length()) {
-            throw new MuParseException("Unexpected input at position " + position
-                + ": " + input.substring(position));
-        }
-        return expr;
+        return parseInput(rhs, false);
     }
 
     /**
      * Parses the left hand side of a Mu function, such as "P(x1, x2, x3)",
-     * into its name and parameters. A bare name, such as "c", has no
-     * parameters.
+     * into its name and parameters. A bare name, such as "c", or an empty
+     * list, such as "c()", has no parameters.
      *
      * @param lhs the left hand side of a Mu function
      * @return the function's name and its parameters, in order
@@ -81,7 +77,7 @@ public class MuParser {
         MuExpression expr;
 
         try {
-            expr = parse(lhs);
+            expr = parseInput(lhs, true);
         } catch (MuParseException ex) {
             throw new MuParseException("Invalid left hand side '" + lhs + "': "
                 + ex.getMessage(), ex);
@@ -113,6 +109,34 @@ public class MuParser {
         }
 
         return result;
+    }
+
+    /**
+     * Parses the whole of the given text as one expression.
+     *
+     * @param text the text to parse
+     * @param allowEmpty whether an argument list may be empty, which only a
+     *        left hand side allows
+     * @return a MuExpression
+     * @throws MuParseException on null, empty, or syntax it can't parse
+     */
+    private MuExpression parseInput(String text, boolean allowEmpty) throws MuParseException {
+        if (text == null || text.isEmpty()) {
+            throw new MuParseException("Mu Expression cannot be null or empty!");
+        }
+
+        input = text;
+        position = 0;
+        allowEmptyArguments = allowEmpty;
+
+        MuExpression expr = parseMuExpression();
+        skipWhitespace();
+
+        if (position < input.length()) {
+            throw new MuParseException("Unexpected input at position " + position
+                + ": " + input.substring(position));
+        }
+        return expr;
     }
 
     /**
@@ -180,7 +204,8 @@ public class MuParser {
     }
 
     /**
-     * Parses a parenthesized argument list, which must hold at least one argument.
+     * Parses a parenthesized argument list, which must hold at least one
+     * argument unless a left hand side is being parsed.
      *
      * @return the arguments in the order they appear
      */
@@ -192,8 +217,13 @@ public class MuParser {
         skipWhitespace();
 
         if (position < input.length() && input.charAt(position) == ')') {
-            throw new MuParseException("Expected an argument but found ')' at position "
-                + position);
+            if (!allowEmptyArguments) {
+                throw new MuParseException("Expected an argument but found ')' at position "
+                    + position);
+            }
+
+            position++;
+            return arguments;
         }
 
         arguments.add(parseMuExpression());

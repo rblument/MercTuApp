@@ -131,6 +131,36 @@ public class MuParserTest {
         assertTrue(lhs.getParameters().isEmpty());
     }
 
+    // LeftHandSide.toString() writes a function with no parameters as "c()",
+    // and MuFunctionDAO stores that text, so the parser has to read it back.
+    @Test
+    void leftHandSideReadsBackWhatToStringWrites() throws MuParseException {
+        LeftHandSide none = new LeftHandSide("c");
+        LeftHandSide some = new LeftHandSide("P");
+        some.addParameter("x1");
+        some.addParameter("x2");
+
+        LeftHandSide noneParsed = new MuParser().parseLeftHandSide(none.toString());
+
+        assertEquals("c()", none.toString());
+        assertEquals("c", noneParsed.getName());
+        assertTrue(noneParsed.getParameters().isEmpty());
+        assertTrue(new MuParser().parseLeftHandSide("c( )").getParameters().isEmpty());
+        assertEquals(List.of("x1", "x2"),
+                new MuParser().parseLeftHandSide(some.toString()).getParameters());
+    }
+
+    // MuFunctionDAO parses a row's left and right hand sides with one parser,
+    // so allowing "c()" on the left must not carry over to the right.
+    @Test
+    void emptyArgumentListIsStillRejectedAfterALeftHandSide() throws MuParseException {
+        MuParser parser = new MuParser();
+
+        parser.parseLeftHandSide("c()");
+
+        assertThrows(MuParseException.class, () -> parser.parse("f()"));
+    }
+
     @Test
     void leftHandSideParametersMustBeVariables() {
         assertThrows(MuParseException.class, () -> new MuParser().parseLeftHandSide("f(0)"));

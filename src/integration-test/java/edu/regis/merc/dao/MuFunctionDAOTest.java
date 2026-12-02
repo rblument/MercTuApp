@@ -131,6 +131,19 @@ public class MuFunctionDAOTest extends BaseMysqlIT {
     }
 
     @Test
+    @DisplayName("A function with no parameters round trips through the DB and evaluates")
+    public void testZeroParameterFunctionRoundTrips() throws MuParseException {
+        // insertFunction stores the Lhs as LeftHandSide.toString(), "test_const()".
+        dao.insertFunction(new MuFunction(999, new LeftHandSide("test_const"),
+                new MuParser().parse("7")));
+
+        MuFunction loaded = findFunction(dao.getAllFunctions(), "test_const");
+
+        assertTrue(loaded.getLhs().getParameters().isEmpty());
+        assertEquals(7, dao.evaluate(loaded));
+    }
+
+    @Test
     @DisplayName("A row with an unparseable Rhs is skipped, the rest still load")
     public void testUnparseableRhsIsSkipped() throws Exception {
         insertRawFunction("test_bad", "test_bad(x)", "(x +");
