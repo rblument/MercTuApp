@@ -207,6 +207,8 @@ public class MercTutor implements TutorSvc {
                         : completedStep(request.getData(), request.getSecurityToken());
             } catch (JsonParseException ex) {
                 return new TutorReply(":ERR", "Invalid tutoring step or answer data.");
+            } catch (RuntimeException ex) {
+                return createError("ShaTuTutor_ERR_5", ConnectionDiagnostics.safeCause(ex));
             }
         }
         try {
@@ -523,7 +525,7 @@ public class MercTutor implements TutorSvc {
         if (payload == null || current == null || current.getStep() == null || current.isCompleted()
                 || payload.getPendingStepId() <= 0 || current.getId() != payload.getPendingStepId()
                 || current.getStep().getId() != payload.getStepId()) {
-            return new TutorReply(":ERR", "The requested step is no longer current or is already finished.");
+            return new TutorReply(":ERR", "The requested step is no longer current or is already finished. Sign in again to resume.");
         }
         StepData answer = gson.fromJson(current.getStep().getData(), StepData.class);
         if (answer == null || answer.correctComponentId == null) {
@@ -840,7 +842,7 @@ public class MercTutor implements TutorSvc {
      *               otherwise null.
      * @return a TutorReply with an ":ERR" status
      */
-    public TutorReply createError(String errMsg, Exception ex) {
+    public TutorReply createError(String errMsg, Throwable ex) {
         if (ex == null) {
             Logger.getLogger(MercTutor.class.getName()).log(Level.SEVERE, errMsg);
         } else {

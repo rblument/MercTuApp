@@ -216,6 +216,49 @@ class LogoutSessionTest {
         completeTasks(true);
     }
 
+    @Test void unexpectedStepDispatchFailuresReturnCredentialSafeTutorErrors() {
+        Fixture f = new Fixture();
+        PendingStep broken = new PendingStep(300, new Step(120)) {
+            @Override public Step getStep() {
+                throw new IllegalStateException(f.stored);
+            }
+        };
+        f.saved.currentTask().setCurrentStep(broken);
+        java.util.logging.Logger logger = java.util.logging.Logger.getLogger(MercTutor.class.getName());
+        java.util.List<java.util.logging.LogRecord> errors = new java.util.ArrayList<>();
+        java.util.logging.Handler handler = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord record) {
+                if ("ShaTuTutor_ERR_5".equals(record.getMessage())) errors.add(record);
+            }
+            @Override public void flush() { }
+            @Override public void close() { }
+        };
+        logger.addHandler(handler);
+        try {
+            for (ServerRequestType type : new ServerRequestType[] {
+                    ServerRequestType.MODEL_REQUEST, ServerRequestType.COMPLETED_STEP}) {
+                ClientRequest request = new ClientRequest(type);
+                request.setUserId(EMAIL);
+                request.setSecurityToken(f.stored);
+                StudentPayload payload = new StudentPayload(120);
+                payload.setPendingStepId(300);
+                request.setData(gson.toJson(payload));
+                TutorReply reply = f.tutor.request(request);
+                assertEquals(":ERR", reply.getStatus());
+                assertEquals("ShaTuTutor_ERR_5", reply.getData());
+            }
+        } finally {
+            logger.removeHandler(handler);
+        }
+        assertEquals(2, errors.size());
+        for (java.util.logging.LogRecord error : errors) {
+            assertEquals(IllegalStateException.class.getName(), error.getThrown().getMessage());
+            assertNull(error.getThrown().getCause());
+        }
+        assertEquals(0, f.progressWrites);
+        assertFalse(broken.isCompleted());
+    }
+
     @Test void missingOrMalformedAnswerDataDoesNotCompleteStep() {
         Fixture f = new Fixture();
         PendingStep step = f.saved.currentTask().currentStep();

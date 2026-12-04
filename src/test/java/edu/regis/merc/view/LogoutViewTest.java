@@ -283,10 +283,17 @@ class LogoutViewTest {
                 view.setSessionListener(owner::set);
                 if (reveal) {
                     TutoringSession previous = view.getModel();
-                    assertFalse(view.applyAnswerReveal(new TutorReply(":ERR", "Progress was not saved.")));
+                    assertFalse(view.applyAnswerReveal(new TutorReply(":ERR", "Progress was not saved."),
+                            message -> fail("An unsuccessful reveal must not display an answer")));
                     assertSame(previous, view.getModel());
                     reply.setRevealedAnswerId(101);
-                    assertTrue(view.applyAnswerReveal(reply));
+                    java.util.List<String> messages = new java.util.ArrayList<>();
+                    assertTrue(view.applyAnswerReveal(reply, message -> {
+                        assertSame(previous, view.getModel());
+                        messages.add(message);
+                    }));
+                    assertEquals(1, messages.size());
+                    assertTrue(messages.get(0).startsWith("The correct component ID is: 101."));
                 } else {
                     view.applySession(reply);
                 }

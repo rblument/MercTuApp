@@ -164,13 +164,21 @@ public class TutoringSessionView extends GPanel {
     }
 
     /** Apply only a confirmed reveal with a saved server position. */
-    boolean applyAnswerReveal(TutorReply reply) {
+    boolean applyAnswerReveal(TutorReply reply, java.util.function.Consumer<String> showAnswer) {
         if (reply == null || reply.getRevealedAnswerId() == null) return false;
         switch (reply.getStatus()) {
             case "Success", "TaskComplete", "ProblemComplete", "UnitComplete":
                 TutoringSession updated = gson.fromJson(reply.getData(), TutoringSession.class);
                 if (updated == null) return false;
-                setModel(updated);
+                String outcome = switch (reply.getStatus()) {
+                    case "TaskComplete" -> "Moving to the next task.";
+                    case "ProblemComplete" -> "Moving to the next problem.";
+                    case "UnitComplete" -> "You have reached the end of this unit.";
+                    default -> "Moving to the next step.";
+                };
+                TutoringSession previous = model;
+                showAnswer.accept("The correct component ID is: " + reply.getRevealedAnswerId() + ".\n" + outcome);
+                if (model == previous) setModel(updated);
                 return true;
             default:
                 return false;
@@ -400,19 +408,8 @@ public class TutoringSessionView extends GPanel {
 
             TutorReply reply = SvcFacade.instance().tutorRequest(request);
 
-            if (applyAnswerReveal(reply)) {
-                String outcome = switch (reply.getStatus()) {
-                    case "TaskComplete" -> "Moving to the next task.";
-                    case "ProblemComplete" -> "Moving to the next problem.";
-                    case "UnitComplete" -> "You have reached the end of this unit.";
-                    default -> "Moving to the next step.";
-                };
-                JOptionPane.showMessageDialog(this,
-                        "The correct component ID is: " + reply.getRevealedAnswerId() + ".\n" + outcome,
-                        "Answer Revealed",
-                        JOptionPane.INFORMATION_MESSAGE);
-
-            } else {
+            if (!applyAnswerReveal(reply, message -> JOptionPane.showMessageDialog(
+                    this, message, "Answer Revealed", JOptionPane.INFORMATION_MESSAGE))) {
                 String message = reply == null ? "Could not confirm the answer reveal." : reply.getData();
                 JOptionPane.showMessageDialog(this, message, "Error", JOptionPane.ERROR_MESSAGE);
             }

@@ -114,6 +114,8 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
                 TutorReply duplicate = f.request(ServerRequestType.MODEL_REQUEST,
                         current.getSecurityToken(), gson.toJson(payload));
                 assertEquals(":ERR", duplicate.getStatus());
+                assertEquals("The requested step is no longer current or is already finished. Sign in again to resume.",
+                        duplicate.getData());
                 assertNull(duplicate.getRevealedAnswerId());
             } else {
                 payload.setRepresentation(RepresentationKind.LAMBDA_CALCULUS);
