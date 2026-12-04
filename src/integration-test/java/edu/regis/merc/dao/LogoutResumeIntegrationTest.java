@@ -22,10 +22,13 @@ import edu.regis.merc.svc.StudentPayload;
 import edu.regis.merc.svc.StudentModelSvc;
 import edu.regis.merc.svc.TutorReply;
 import edu.regis.merc.view.act.SignInAction;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -33,8 +36,10 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 
 /** Real authentication and persisted progress, without sockets or native Swing windows. */
+@Isolated("The migration test temporarily uses a pre-upgrade PendingStep table")
 public class LogoutResumeIntegrationTest extends BaseMysqlIT {
     private final Gson gson = SignInAction.createSessionGson();
     private final SessionDAO sessions = new SessionDAO();
@@ -83,6 +88,96 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
         private void assertRejected(String token) {
             assertEquals(":ERR", request(ServerRequestType.REQUEST_HINT, token, "{\"stepId\":50,\"hintIndex\":0}").getStatus());
         }
+    }
+
+    @Test public void incorrectAttemptsMigrationPreservesSavedProgressAndRestoresAllowances() throws Exception {
+        Fixture first = new Fixture();
+        TutoringSession firstSession = first.login();
+        assertEquals("Hint", stepRequest(first, firstSession, ServerRequestType.REQUEST_HINT, null).getStatus());
+
+        Fixture second = new Fixture();
+        TutoringSession secondSession = second.login();
+        assertEquals("Hint", stepRequest(second, secondSession, ServerRequestType.REQUEST_HINT, null).getStatus());
+        assertEquals("Hint", stepRequest(second, secondSession, ServerRequestType.REQUEST_HINT, null).getStatus());
+        TutorReply advanced = stepRequest(second, secondSession, ServerRequestType.COMPLETED_STEP, 101);
+        assertEquals("Success", advanced.getStatus());
+        secondSession = gson.fromJson(advanced.getData(), TutoringSession.class);
+        assertEquals("Hint", stepRequest(second, secondSession, ServerRequestType.REQUEST_HINT, null).getStatus());
+
+        try (InputStream migration = getClass().getResourceAsStream("/migrations/add_pending_step_incorrect_attempts.sql");
+                Connection conn = DriverManager.getConnection(MySqlDAO.getURL());
+                Statement sql = conn.createStatement()) {
+            assertNotNull(migration, "Run the production migration from the test resources");
+            String sessionIds = firstSession.getId() + ", " + secondSession.getId();
+            // PendingStep is the only table changed by #52. Populate its legacy shape
+            // with both saved sessions, leaving unrelated test data in the backup.
+            sql.execute("CREATE TABLE PendingStep_migration_legacy LIKE PendingStep");
+            try {
+                sql.execute("ALTER TABLE PendingStep_migration_legacy DROP COLUMN IncorrectAttempts");
+                String legacyColumns = "Id, SessionId, StepId, NotifyTutor, IsCompleted, CurrentHintIndex";
+                assertEquals(3, sql.executeUpdate("INSERT INTO PendingStep_migration_legacy (" + legacyColumns
+                        + ") SELECT " + legacyColumns + " FROM PendingStep WHERE SessionId IN (" + sessionIds + ")"));
+                sql.execute("RENAME TABLE PendingStep TO PendingStep_migration_backup, "
+                        + "PendingStep_migration_legacy TO PendingStep");
+                try {
+                    String progress = """
+                            SELECT s.*, t.TaskId, t.PendingStepId, p.Id, p.StepId, p.NotifyTutor,
+                                   p.IsCompleted, p.CurrentHintIndex
+                            FROM TutoringSession s
+                            JOIN PendingTask t ON t.SessionId = s.Id
+                            JOIN PendingStep p ON p.SessionId = s.Id
+                            ORDER BY s.Id, p.Id
+                            """;
+                    List<List<Object>> before = migrationRows(sql, progress);
+                    assertEquals(3, before.size());
+                    sql.execute(new String(migration.readAllBytes(), StandardCharsets.UTF_8));
+                    assertTrue(before.equals(migrationRows(sql, progress)),
+                            "Migration must preserve session rows, task pointers, and all existing step fields");
+                    assertEquals(List.of(List.of(50, 0, 1, 0), List.of(50, 1, 2, 0), List.of(51, 0, 1, 0)),
+                            migrationRows(sql, """
+                                    SELECT StepId, CAST(IsCompleted AS SIGNED), CurrentHintIndex, IncorrectAttempts
+                                    FROM PendingStep ORDER BY SessionId, Id
+                                    """).stream().map(row -> row.stream().map(value -> ((Number) value).intValue()).toList())
+                                    .toList());
+
+                    assertMigratedSession(firstSession, first.login(), 50);
+                    assertMigratedSession(secondSession, second.login(), 51);
+                } finally {
+                    sql.execute("RENAME TABLE PendingStep TO PendingStep_migration_legacy, "
+                            + "PendingStep_migration_backup TO PendingStep");
+                }
+            } finally {
+                sql.execute("DROP TABLE IF EXISTS PendingStep_migration_legacy");
+            }
+        }
+    }
+
+    private List<List<Object>> migrationRows(Statement sql, String query) throws Exception {
+        List<List<Object>> rows = new ArrayList<>();
+        try (ResultSet result = sql.executeQuery(query)) {
+            int columns = result.getMetaData().getColumnCount();
+            while (result.next()) {
+                List<Object> row = new ArrayList<>();
+                for (int column = 1; column <= columns; column++) {
+                    row.add(result.getObject(column));
+                }
+                rows.add(row);
+            }
+        }
+        return rows;
+    }
+
+    private void assertMigratedSession(TutoringSession before, TutoringSession restored, int stepId) {
+        assertEquals(before.getId(), restored.getId());
+        assertEquals(before.getStartDate().getTimeInMillis(), restored.getStartDate().getTimeInMillis());
+        assertPosition(restored, stepId, 10);
+        PendingStep step = restored.currentTask().currentStep();
+        assertEquals(before.currentTask().currentStep().getId(), step.getId());
+        assertFalse(step.isCompleted());
+        assertEquals(1, step.getCurrentHintIndex());
+        assertEquals(0, step.getIncorrectAttempts());
+        assertEquals(3, step.getAttemptsRemaining());
+        assertEquals(1, step.getHintsRemaining());
     }
 
     @Test public void malformedSubmissionsLeavePersistedAttemptsUnchanged() throws Exception {
