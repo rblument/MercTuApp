@@ -124,10 +124,13 @@ public class TutoringSessionView extends GPanel {
     /**
      * Initialize this view including creating and laying out its child components.
      */
-    private final java.util.function.Function<ClientRequest, TutorReply> logoutRequests;
+    private static final String RECOVERY_GUIDANCE = "The server may have saved your progress. Restore the connection, "
+            + "then log out and sign in again to load your saved position.";
+    private final java.util.function.Function<ClientRequest, TutorReply> tutorRequests;
     private final Runnable loggedOut;
     private final Runnable closed;
     private boolean cleanupPending;
+    private boolean awaitingSessionRestore;
     private java.util.function.Consumer<TutoringSession> sessionListener = session -> { };
     private final java.util.function.Consumer<String> logoutError;
     private final java.util.function.BooleanSupplier confirmOfflineExit;
@@ -142,7 +145,7 @@ public class TutoringSessionView extends GPanel {
     TutoringSessionView(java.util.function.Function<ClientRequest, TutorReply> requests, Runnable loggedOut,
             Runnable closed, java.util.function.Consumer<String> error,
             java.util.function.BooleanSupplier confirmOfflineExit) {
-        this.logoutRequests = requests;
+        this.tutorRequests = requests;
         this.loggedOut = loggedOut;
         this.closed = closed;
         this.logoutError = error;
@@ -174,15 +177,19 @@ public class TutoringSessionView extends GPanel {
      * @param model a TutoringSession.
      */
     public void setModel(TutoringSession model) {
+        if (model == null || this.model == null
+                || !java.util.Objects.equals(this.model.getSecurityToken(), model.getSecurityToken())) {
+            awaitingSessionRestore = false;
+        }
         this.model = model;
         sessionListener.accept(model);
+        refreshTutoringButtons();
 
         // Re-rendering the panels clears their own selections, so the
         // selection recorded here has to go too. Otherwise a selection made
         // for the previous step would still be submitted against this one.
         selectedRepresentation = null;
         selectedComponentId = -1;
-        refreshAllowanceButtons();
 
         if (model == null) return;
 
@@ -194,15 +201,21 @@ public class TutoringSessionView extends GPanel {
         }
 
         // update the tutor view with instructions from session
-        String instructions = model.getCurrentInstructions();
-        PendingStep current = currentStep();
-        if (current != null && !current.isCompleted() && Integer.valueOf(0).equals(current.getAttemptsRemaining())) {
-            instructions += "\n\nNo attempts remain for this step. Choose Show Answer.";
-        }
-        tutorView.setInstructions(instructions);
+        updateTutorInstructions();
 
         // update turing machien view
         turingMachineView.setModel(model);
+    }
+
+    private void updateTutorInstructions() {
+        String instructions = model.getCurrentInstructions();
+        PendingStep current = currentStep();
+        if (awaitingSessionRestore) {
+            instructions = RECOVERY_GUIDANCE + "\n\n" + instructions;
+        } else if (current != null && !current.isCompleted() && Integer.valueOf(0).equals(current.getAttemptsRemaining())) {
+            instructions += "\n\nNo attempts remain for this step. Choose Show Answer.";
+        }
+        tutorView.setInstructions(instructions);
     }
 
     private void initCoreViews() {
@@ -286,7 +299,7 @@ public class TutoringSessionView extends GPanel {
 
         submitButton.addActionListener(e -> {
             PendingStep step = currentStep();
-            if (step == null || !submitButton.isEnabled()) return;
+            if (!isTutoringActive(step) || Integer.valueOf(0).equals(step.getAttemptsRemaining())) return;
             if (selectedRepresentation != null) {
                 System.out.println("Submitting answer for ID: " + selectedComponentId
                         + " in " + selectedRepresentation.name());
@@ -303,7 +316,14 @@ public class TutoringSessionView extends GPanel {
                 payload.setSelectedComponentId(selectedComponentId);
                 request.setData(gson.toJson(payload));
 
-                TutorReply reply = SvcFacade.instance().tutorRequest(request);
+                TutorReply reply = tutorRequests.apply(request);
+
+                if (reply == null || reply.isConnectionFailure()) {
+                    awaitingSessionRestore = true;
+                    refreshTutoringButtons();
+                    updateTutorInstructions();
+                    return;
+                }
 
                 if ("Success".equals(reply.getStatus())) {
                     JOptionPane.showMessageDialog(this, "Correct! Moving to the next step.", "Correct!",
@@ -343,7 +363,7 @@ public class TutoringSessionView extends GPanel {
 
         hintButton.addActionListener(e -> {
             PendingStep pStep = currentStep();
-            if (pStep == null || !hintButton.isEnabled()) return;
+            if (!isTutoringActive(pStep) || Integer.valueOf(0).equals(pStep.getHintsRemaining())) return;
             int currentStepId = pStep.getStep().getId();
 
             StudentPayload payload = new StudentPayload(currentStepId);
@@ -356,7 +376,7 @@ public class TutoringSessionView extends GPanel {
             request.setData(jsonPayload);
 
             // send it to the server
-            TutorReply reply = SvcFacade.instance().tutorRequest(request);
+            TutorReply reply = tutorRequests.apply(request);
             applyAllowance(reply, true);
 
             // display the hint and advance
@@ -372,11 +392,9 @@ public class TutoringSessionView extends GPanel {
         });
 
         showAnswerButton.addActionListener(e -> {
-            if (model == null || model.currentTask() == null || model.currentTask().currentStep() == null) {
-                return;
-            }
-
-            int currentStepId = model.currentTask().currentStep().getStep().getId();
+            PendingStep step = currentStep();
+            if (!isTutoringActive(step)) return;
+            int currentStepId = step.getStep().getId();
             String jsonPayload = gson.toJson(new StudentPayload(currentStepId));
 
             ClientRequest request = new ClientRequest(ServerRequestType.MODEL_REQUEST);
@@ -385,7 +403,7 @@ public class TutoringSessionView extends GPanel {
             request.setSecurityToken(model.getSecurityToken());
             request.setData(jsonPayload);
 
-            TutorReply reply = SvcFacade.instance().tutorRequest(request);
+            TutorReply reply = tutorRequests.apply(request);
 
             if ("Model".equals(reply.getStatus())) {
                 JOptionPane.showMessageDialog(this,
@@ -479,7 +497,7 @@ public class TutoringSessionView extends GPanel {
         request.setSecurityToken(current.getSecurityToken());
         setLogoutBusy(true);
         SwingWorker<TutorReply, Void> worker = new SwingWorker<>() {
-            @Override protected TutorReply doInBackground() { return logoutRequests.apply(request); }
+            @Override protected TutorReply doInBackground() { return tutorRequests.apply(request); }
             @Override protected void done() {
                 try {
                     if (!isCurrentSession()) return;
@@ -522,8 +540,7 @@ public class TutoringSessionView extends GPanel {
         cleanupPending = busy;
         closeButton.setEnabled(!busy);
         logoutButton.setEnabled(!busy);
-        showAnswerButton.setEnabled(!busy);
-        refreshAllowanceButtons();
+        refreshTutoringButtons();
     }
 
     private PendingStep currentStep() {
@@ -536,13 +553,19 @@ public class TutoringSessionView extends GPanel {
         if (step == null || reply.getRemainingAllowance() == null) return;
         if (hint) step.setHintsRemaining(reply.getRemainingAllowance());
         else step.setAttemptsRemaining(reply.getRemainingAllowance());
-        refreshAllowanceButtons();
+        refreshTutoringButtons();
     }
 
-    private void refreshAllowanceButtons() {
+    private boolean isTutoringActive(PendingStep step) {
+        return !cleanupPending && !awaitingSessionRestore && step != null
+                && step.getStep() != null && !step.isCompleted();
+    }
+
+    private void refreshTutoringButtons() {
         PendingStep step = currentStep();
-        boolean active = !cleanupPending && step != null && step.getStep() != null && !step.isCompleted();
+        boolean active = isTutoringActive(step);
         submitButton.setEnabled(active && !Integer.valueOf(0).equals(step.getAttemptsRemaining()));
         hintButton.setEnabled(active && !Integer.valueOf(0).equals(step.getHintsRemaining()));
+        showAnswerButton.setEnabled(active);
     }
 }

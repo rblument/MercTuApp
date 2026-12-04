@@ -135,6 +135,22 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
         assertFalse(saved.isCompleted());
     }
 
+    @Test public void signInRestoresProgressAfterTheSuccessfulSubmitReplyIsDiscarded() throws Exception {
+        Fixture f = new Fixture();
+        TutoringSession displayed = f.login();
+        assertPosition(displayed, 50, 10);
+        String token = displayed.getSecurityToken();
+        // Confirm the server committed, then discard its reply instead of applying it to the client model.
+        assertEquals("Success", stepRequest(f, displayed, ServerRequestType.COMPLETED_STEP, 101).getStatus());
+        assertPosition(displayed, 50, 10);
+        assertEquals("LoggedOut", f.request(ServerRequestType.LOGOUT, token, "").getStatus());
+
+        TutoringSession restored = f.login();
+        assertEquals(displayed.getId(), restored.getId());
+        assertPosition(restored, 51, 10);
+        assertNotEquals(token, restored.getSecurityToken());
+    }
+
     @Test public void logoutLoginRestoresEveryStepAndCompletesTheSeededUnit() throws Exception {
         Fixture f = new Fixture();
         TutoringSession current = f.login();
