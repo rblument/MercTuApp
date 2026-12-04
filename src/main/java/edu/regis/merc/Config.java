@@ -5,6 +5,8 @@ import java.io.InputStream;
 import java.util.Properties;
 
 public abstract class Config {
+    protected static final String MAX_INCORRECT_ATTEMPTS = "tutoring.maxIncorrectAttempts";
+    protected static final String MAX_HINTS = "tutoring.maxHints";
     private static final int MAX_PORT = 65535;
     protected final Properties props = new Properties();
 
@@ -25,15 +27,13 @@ public abstract class Config {
         }
         for (String key : props.stringPropertyNames()) {
             if (!key.equals("server.host") && !key.equals("server.port") && !key.equals("server.tls")
-                    && !acceptsAdditionalKey(key)) {
-                throw new IllegalArgumentException("Unknown transport configuration key '" + key + "'. Use server.host, server.port, or server.tls; "
-                        + "pass JSSE store settings as JVM properties.");
+                    && !key.equals(MAX_INCORRECT_ATTEMPTS) && !key.equals(MAX_HINTS)) {
+                throw new IllegalArgumentException("Unknown configuration key '" + key
+                        + "'. Supported keys are server.host, server.port, server.tls, "
+                        + MAX_INCORRECT_ATTEMPTS + ", and " + MAX_HINTS
+                        + ". Pass JSSE store settings as JVM properties.");
             }
         }
-    }
-
-    protected boolean acceptsAdditionalKey(String key) {
-        return false;
     }
 
     /** TLS is opt-in; key and trust stores use standard JSSE JVM properties. */

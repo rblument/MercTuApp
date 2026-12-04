@@ -8,8 +8,6 @@ public class ServerConfig extends Config {
     public static final int TLS_PORT = 53641;
     public static final int DEFAULT_MAX_INCORRECT_ATTEMPTS = 3;
     public static final int DEFAULT_MAX_HINTS = 2;
-    private static final String MAX_INCORRECT_ATTEMPTS = "tutoring.maxIncorrectAttempts";
-    private static final String MAX_HINTS = "tutoring.maxHints";
 
     public ServerConfig() throws IOException {
         this(null);
@@ -24,11 +22,6 @@ public class ServerConfig extends Config {
 
     public int getPort() {
         return getPort("server.port", isTls() ? TLS_PORT : DEFAULT_PORT);
-    }
-
-    @Override
-    protected boolean acceptsAdditionalKey(String key) {
-        return MAX_INCORRECT_ATTEMPTS.equals(key) || MAX_HINTS.equals(key);
     }
 
     public int getMaxIncorrectAttempts() {

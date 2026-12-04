@@ -101,6 +101,40 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
         assertFalse(saved.currentTask().currentStep().isCompleted());
     }
 
+    @Test public void malformedStoredGradingDataReturnsGenericErrorWithoutSpendingAnAttempt() throws Exception {
+        Fixture f = new Fixture();
+        TutoringSession current = f.login();
+        PendingStep step = current.currentTask().currentStep();
+        StudentPayload payload = new StudentPayload(50);
+        payload.setPendingStepId(step.getId());
+        payload.setRepresentation(RepresentationKind.LAMBDA_CALCULUS);
+        payload.setSelectedComponentId(999);
+
+        try (Connection conn = DriverManager.getConnection(MySqlDAO.getURL());
+                PreparedStatement update = conn.prepareStatement("UPDATE Step SET Data = ? WHERE Id = ?")) {
+            update.setInt(2, step.getStep().getId());
+            try {
+                update.setString(1, "{\"correctComponentId\":\"private-grading-data\"}");
+                assertEquals(1, update.executeUpdate());
+                TutorReply storedError = f.request(ServerRequestType.COMPLETED_STEP,
+                        current.getSecurityToken(), gson.toJson(payload));
+                assertEquals(":ERR", storedError.getStatus());
+                assertEquals("Unable to grade this step.", storedError.getData());
+                TutorReply clientError = f.request(ServerRequestType.COMPLETED_STEP, current.getSecurityToken(), "{");
+                assertEquals(":ERR", clientError.getStatus());
+                assertEquals("Invalid tutoring step or answer data.", clientError.getData());
+            } finally {
+                update.setString(1, step.getStep().getData());
+                update.executeUpdate();
+            }
+        }
+
+        PendingStep saved = sessions.retrieve(f.user).currentTask().currentStep();
+        assertEquals(step.getId(), saved.getId());
+        assertEquals(0, saved.getIncorrectAttempts());
+        assertFalse(saved.isCompleted());
+    }
+
     @Test public void logoutLoginRestoresEveryStepAndCompletesTheSeededUnit() throws Exception {
         Fixture f = new Fixture();
         TutoringSession current = f.login();
@@ -342,6 +376,34 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
         f.assertRejected(newest);
         assertEquals("InvalidToken", f.request(ServerRequestType.LOGOUT, newest, "").getStatus());
         f.assertStoredToken("");
+    }
+
+    @Test public void concurrentRequestsRecheckWarmTokensAfterIndependentDatabaseChanges() throws Exception {
+        Fixture f = new Fixture();
+        TutoringSession currentSession = f.login();
+        String original = currentSession.getSecurityToken();
+        StudentPayload payload = new StudentPayload(50);
+        payload.setPendingStepId(currentSession.currentTask().currentStep().getId());
+        String hint = gson.toJson(payload);
+        assertEquals("Hint", f.request(ServerRequestType.REQUEST_HINT, original, hint).getStatus());
+
+        // Change the database via an independent DAO so no tutor invalidation runs.
+        String replacement = UUID.randomUUID().toString();
+        sessions.replaceSecurityToken(f.user, replacement);
+        assertEquals(":ERR", f.request(ServerRequestType.REQUEST_HINT, original, hint).getStatus());
+        assertEquals("Hint", f.request(ServerRequestType.REQUEST_HINT, replacement, hint).getStatus());
+        try (var requests = Executors.newFixedThreadPool(2)) {
+            var stale = requests.submit(() -> f.request(ServerRequestType.REQUEST_HINT, original, hint));
+            var current = requests.submit(() -> f.request(ServerRequestType.REQUEST_HINT, replacement, hint));
+            assertEquals(":ERR", stale.get(10, TimeUnit.SECONDS).getStatus());
+            assertEquals("NoneLeft", current.get(10, TimeUnit.SECONDS).getStatus());
+
+            assertTrue(sessions.revokeSecurityToken(f.user, replacement));
+            var first = requests.submit(() -> f.request(ServerRequestType.REQUEST_HINT, replacement, hint));
+            var second = requests.submit(() -> f.request(ServerRequestType.REQUEST_HINT, replacement, hint));
+            assertEquals(":ERR", first.get(10, TimeUnit.SECONDS).getStatus());
+            assertEquals(":ERR", second.get(10, TimeUnit.SECONDS).getStatus());
+        }
     }
 
     @Test public void staleProgressCannotRestoreRevokedOrSupersededTokens() throws Exception {
