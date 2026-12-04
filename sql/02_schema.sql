@@ -63,6 +63,7 @@ CREATE TABLE
     StepId int NOT NULL,
     NotifyTutor tinyint DEFAULT 0,
     IsCompleted tinyint DEFAULT 0,
+    IncorrectAttempts int NOT NULL DEFAULT 0,
     CurrentHintIndex int NOT NULL
   );
 

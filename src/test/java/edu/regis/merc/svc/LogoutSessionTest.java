@@ -24,6 +24,7 @@ class LogoutSessionTest {
         private boolean failPasswordReset;
         private int passwordResets;
         private int rotations;
+        private int nextPendingStepId = 301;
         private int tokenLookups;
         private int sessionLoads;
         private final AtomicLong time = new AtomicLong();
@@ -31,6 +32,10 @@ class LogoutSessionTest {
         private final MercTutor tutor;
 
         private Fixture() {
+            this(3, 2);
+        }
+
+        private Fixture(int maxIncorrectAttempts, int maxHints) {
             account.setSecurityAnswer("existing-answer-hash");
             account.setSecurityQuestion(0);
             saved.setId(42);
@@ -52,8 +57,22 @@ class LogoutSessionTest {
                         saved.setSecurityToken(stored);
                         return saved;
                     case "retrieveSecurityToken": tokenLookups++; return stored;
-                    case "updateCurrentStep":
-                    case "updateCurrentTask": return null;
+                    case "updateCurrentStep": return null;
+                    case "updateCurrentTask":
+                        saved.currentTask().currentStep().setId(nextPendingStepId++);
+                        return null;
+                    case "saveCorrectStep":
+                        PendingStep next = saved.currentTask().currentStep();
+                        if (next.getId() == Model.DEFAULT_ID) next.setId(nextPendingStepId++);
+                        return SessionSvc.SubmissionSave.SAVED;
+                    case "consumeStepAllowance":
+                        PendingStep stepToCount = (PendingStep) args[1];
+                        assertEquals(stored, args[2]);
+                        assertEquals(SessionSvc.StepCounter.HINTS, args[3]);
+                        int used = stepToCount.getCurrentHintIndex();
+                        if (used >= (int) args[4]) return new SessionSvc.StepUsage(used, false);
+                        stepToCount.setCurrentHintIndex(used + 1);
+                        return new SessionSvc.StepUsage(used + 1, true);
                     case "replaceSecurityToken": stored = (String) args[1]; rotations++; return null;
                     case "revokeSecurityToken":
                         if (!SecurityTokens.matches(stored, (String) args[1])) return false;
@@ -81,7 +100,7 @@ class LogoutSessionTest {
                 if (name.equals("retrieve")) return new StudentModel(EMAIL);
                 throw new AssertionError("Unexpected model operation: " + name);
             });
-            tutor = new MercTutor(sessions, accounts, models, cache);
+            tutor = new MercTutor(sessions, accounts, models, maxIncorrectAttempts, maxHints, cache);
         }
 
         private TutorReply logout(String token) {
@@ -99,13 +118,20 @@ class LogoutSessionTest {
             ClientRequest request = new ClientRequest(ServerRequestType.REQUEST_HINT);
             request.setUserId(EMAIL);
             request.setSecurityToken(token);
-            request.setData("{\"stepId\":120,\"hintIndex\":0}");
+            StudentPayload payload = new StudentPayload(120);
+            payload.setPendingStepId(saved.currentTask().currentStep().getId());
+            request.setData(gson.toJson(payload));
             return tutor.request(request);
         }
     }
 
     @Test void warmRequestsSkipOnlyThePreliminaryReadAndExpirationRestoresIt() {
-        Fixture f = new Fixture();
+        Fixture f = new Fixture(3, 3);
+        PendingStep step = f.saved.currentTask().currentStep();
+        step.setCurrentHintIndex(0);
+        addAuthoredHint(step, "First hint");
+        addAuthoredHint(step, "Second hint");
+        addAuthoredHint(step, "Third hint");
         assertEquals("Hint", f.hint(f.stored).getStatus());
         assertEquals("Hint", f.hint(f.stored).getStatus());
         assertEquals(1, f.tokenLookups);
@@ -117,7 +143,12 @@ class LogoutSessionTest {
     }
 
     @Test void invalidAndFailedChecksNeverWarmTheCache() {
-        Fixture f = new Fixture();
+        Fixture f = new Fixture(3, 3);
+        PendingStep step = f.saved.currentTask().currentStep();
+        step.setCurrentHintIndex(0);
+        addAuthoredHint(step, "First hint");
+        addAuthoredHint(step, "Second hint");
+        addAuthoredHint(step, "Third hint");
         assertEquals(":ERR", f.hint("incorrect").getStatus());
         assertEquals(":ERR", f.hint("incorrect").getStatus());
         assertEquals(2, f.tokenLookups);
@@ -134,7 +165,12 @@ class LogoutSessionTest {
     }
 
     @Test void warmCredentialsAreInvalidatedByLogoutAndRotation() {
-        Fixture f = new Fixture();
+        Fixture f = new Fixture(3, 3);
+        PendingStep step = f.saved.currentTask().currentStep();
+        step.setCurrentHintIndex(0);
+        addAuthoredHint(step, "First hint");
+        addAuthoredHint(step, "Second hint");
+        addAuthoredHint(step, "Third hint");
         String first = f.stored;
         assertEquals("Hint", f.hint(first).getStatus());
         assertEquals("Authenticated", f.login().getStatus());
@@ -145,6 +181,85 @@ class LogoutSessionTest {
         assertEquals("LoggedOut", f.logout(second).getStatus());
         assertFalse(f.cache.contains(EMAIL, SecurityTokens.fingerprint(second)));
         assertEquals(":ERR", f.hint(second).getStatus());
+    }
+
+    @Test void noHintsAndShortAuthoredListsDoNotSpendAConfiguredAllowance() {
+        Fixture f = new Fixture(3, 5);
+        PendingStep step = f.saved.currentTask().currentStep();
+        step.setCurrentHintIndex(0);
+        ClientRequest hint = new ClientRequest(ServerRequestType.REQUEST_HINT);
+        hint.setUserId(EMAIL);
+        hint.setSecurityToken(f.stored);
+        StudentPayload payload = new StudentPayload(step.getStep().getId());
+        payload.setPendingStepId(step.getId());
+        hint.setData(gson.toJson(payload));
+        assertEquals("NoHints", f.tutor.request(hint).getStatus());
+        assertEquals(0, step.getCurrentHintIndex());
+
+        addAuthoredHint(step, null);
+        addAuthoredHint(step, "");
+        addAuthoredHint(step, " \t\n");
+        assertEquals(0, restoredHintsRemaining(f));
+        hint.setSecurityToken(f.stored);
+        TutorReply unavailable = f.tutor.request(hint);
+        assertEquals("NoHints", unavailable.getStatus());
+        assertEquals(0, unavailable.getRemainingAllowance());
+        assertEquals(0, step.getCurrentHintIndex());
+
+        addAuthoredHint(step, "First usable hint");
+        addAuthoredHint(step, "\t");
+        addAuthoredHint(step, "Second usable hint");
+        assertEquals(2, restoredHintsRemaining(f));
+        hint.setSecurityToken(f.stored);
+        TutorReply first = f.tutor.request(hint);
+        assertEquals("Hint", first.getStatus());
+        assertEquals("First usable hint", first.getData());
+        assertEquals(1, first.getRemainingAllowance());
+        assertEquals(1, restoredHintsRemaining(f));
+        hint.setSecurityToken(f.stored);
+        TutorReply second = f.tutor.request(hint);
+        assertEquals("Hint", second.getStatus());
+        assertEquals("Second usable hint", second.getData());
+        assertEquals(0, second.getRemainingAllowance());
+        assertEquals("NoneLeft", f.tutor.request(hint).getStatus());
+        assertEquals(2, step.getCurrentHintIndex());
+    }
+
+    private void addAuthoredHint(PendingStep step, String text) {
+        Hint hint = new Hint(step.getStep().getHints().size() + 1);
+        hint.setText(text);
+        step.getStep().addHint(hint);
+    }
+
+    private int restoredHintsRemaining(Fixture f) {
+        TutorReply login = f.login();
+        assertEquals("Authenticated", login.getStatus());
+        return gson.fromJson(login.getData(), TutoringSession.class)
+                .currentTask().currentStep().getHintsRemaining();
+    }
+
+    @Test void zeroLimitsBlockSubmissionsAndHintsFromTheFirstRequest() {
+        Fixture f = new Fixture(0, 0);
+        PendingStep step = f.saved.currentTask().currentStep();
+        step.setCurrentHintIndex(0);
+        addAuthoredHint(step, "Disabled by the zero hint limit");
+        StudentPayload payload = new StudentPayload(step.getStep().getId());
+        payload.setPendingStepId(step.getId());
+        payload.setRepresentation(RepresentationKind.LAMBDA_CALCULUS);
+        payload.setSelectedComponentId(101);
+        ClientRequest answer = new ClientRequest(ServerRequestType.COMPLETED_STEP);
+        answer.setUserId(EMAIL);
+        answer.setSecurityToken(f.stored);
+        answer.setData(gson.toJson(payload));
+        assertEquals("AttemptsExceeded", f.tutor.request(answer).getStatus());
+        ClientRequest hint = new ClientRequest(ServerRequestType.REQUEST_HINT);
+        hint.setUserId(EMAIL);
+        hint.setSecurityToken(f.stored);
+        hint.setData(gson.toJson(payload));
+        assertEquals("NoneLeft", f.tutor.request(hint).getStatus());
+        assertEquals(0, step.getCurrentHintIndex());
+        assertEquals(0, step.getIncorrectAttempts());
+        assertFalse(step.isCompleted());
     }
 
     @Test void logoutRevokesOldTokenAndLoginRestoresProgressWithFreshToken() {
@@ -209,6 +324,9 @@ class LogoutSessionTest {
         reset.setUserId(EMAIL);
         reset.setSecurityToken(token);
         reset.setData("{\"userId\":\"" + EMAIL + "\",\"password\":\"replacement-password\"}");
+        PendingStep step = f.saved.currentTask().currentStep();
+        step.setCurrentHintIndex(0);
+        addAuthoredHint(step, "First hint");
         assertEquals("Hint", f.hint(token).getStatus());
         f.failPasswordReset = true;
         assertEquals(":ERR", f.tutor.request(reset).getStatus());
@@ -292,6 +410,7 @@ class LogoutSessionTest {
             answer.setUserId(EMAIL);
             answer.setSecurityToken(f.stored);
             StudentPayload payload = new StudentPayload(stepId);
+            payload.setPendingStepId(f.saved.currentTask().currentStep().getId());
             payload.setRepresentation(RepresentationKind.LAMBDA_CALCULUS);
             payload.setSelectedComponentId(101);
             answer.setData(gson.toJson(payload));

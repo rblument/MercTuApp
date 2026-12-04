@@ -31,6 +31,7 @@ public class TutorReply {
      * request to which this is a reply.
      */
     private String data = "";
+    private Integer remainingAllowance;
     private transient boolean connectionFailure;
 
     public static TutorReply connectionFailure() {
@@ -78,6 +79,14 @@ public class TutorReply {
 
     public void setData(String data) {
         this.data = data;
+    }
+
+    public Integer getRemainingAllowance() {
+        return remainingAllowance;
+    }
+
+    public void setRemainingAllowance(int remainingAllowance) {
+        this.remainingAllowance = remainingAllowance;
     }
 }
 

@@ -16,6 +16,7 @@ import edu.regis.merc.err.IllegalArgException;
 import edu.regis.merc.err.NonRecoverableException;
 import edu.regis.merc.err.ObjNotFoundException;
 import edu.regis.merc.model.TutoringSession;
+import edu.regis.merc.model.PendingStep;
 
 /**
  * Specifies the API for Session life-cycle maintenance (CRUD persistence).
@@ -90,6 +91,19 @@ public interface SessionSvc {
      * @throws NonRecoverableException perhaps see getCause().getErrorCode().
      */
     void updateCurrentStep(TutoringSession session) throws NonRecoverableException;
+
+    enum StepCounter { INCORRECT_ATTEMPTS, HINTS }
+    enum SubmissionSave { SAVED, EXHAUSTED, STALE }
+
+    /** Usage after the request, or -1 if the token or occurrence is no longer current. */
+    record StepUsage(int used, boolean consumed) { }
+
+    StepUsage consumeStepAllowance(int sessionId, PendingStep step, String token,
+            StepCounter counter, int limit) throws NonRecoverableException;
+
+    /** Save existing correct-answer progression only while the step accepts submissions. */
+    SubmissionSave saveCorrectStep(TutoringSession session, PendingStep answered, String token,
+            int attemptLimit) throws NonRecoverableException;
 
     /**
      * Persist the task and step the given session is now on.
