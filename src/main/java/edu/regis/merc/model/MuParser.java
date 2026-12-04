@@ -26,7 +26,13 @@ import java.util.List;
  *         | name [ '(' expr (',' expr)* ')' ]
  *         | '(' expr op expr ')'
  *   op   := '+' | '-' | '*' | '/'
+ *   name := letter (letter | digit | '_')*
  * </pre>
+ *
+ * <p>A left hand side uses the same grammar, limited to a name with an
+ * optional list of distinct variable names (see {@link #parseLeftHandSide}).
+ * Unlike an application, that list may be empty, so "c" and "c()" both
+ * define a function with no parameters.
  *
  * <p>Not thread safe: a parser tracks its position in the input, so each
  * parse needs its own instance.
@@ -39,6 +45,14 @@ public class MuParser {
     private int position;
 
     /**
+     * Whether an argument list may be empty. Only a left hand side allows it:
+     * LeftHandSide.toString() writes a function with no parameters as "c()",
+     * which is the form MuFunctionDAO stores, while an application on the
+     * right hand side always passes at least one argument.
+     */
+    private boolean allowEmptyArguments;
+
+    /**
      * Given the right hand side of an Expression, parse the internal expressions.
      *
      * @param rhs the right hand side of a Mu function
@@ -46,12 +60,74 @@ public class MuParser {
      * @throws MuParseException throws on null, empty, or syntax it can't parse
      */
     public MuExpression parse(String rhs) throws MuParseException {
-        if (rhs == null || rhs.isEmpty()) {
+        return parseInput(rhs, false);
+    }
+
+    /**
+     * Parses the left hand side of a Mu function, such as "P(x1, x2, x3)",
+     * into its name and parameters. A bare name, such as "c", or an empty
+     * list, such as "c()", has no parameters.
+     *
+     * @param lhs the left hand side of a Mu function
+     * @return the function's name and its parameters, in order
+     * @throws MuParseException if lhs is not a name followed by an optional
+     *         list of distinct variable names
+     */
+    public LeftHandSide parseLeftHandSide(String lhs) throws MuParseException {
+        MuExpression expr;
+
+        try {
+            expr = parseInput(lhs, true);
+        } catch (MuParseException ex) {
+            throw new MuParseException("Invalid left hand side '" + lhs + "': "
+                + ex.getMessage(), ex);
+        }
+
+        if (expr.getKind() == Kind.VARIABLE) {
+            return new LeftHandSide(expr.getVariableName());
+        }
+
+        if (expr.getKind() != Kind.APPLICATION) {
+            throw new MuParseException("Invalid left hand side '" + lhs
+                + "': expected a name such as P(x1, x2)");
+        }
+
+        LeftHandSide result = new LeftHandSide(expr.getFunctionName());
+
+        for (MuExpression param : expr.getArguments()) {
+            if (param.getKind() != Kind.VARIABLE) {
+                throw new MuParseException("Invalid left hand side '" + lhs
+                    + "': parameter '" + param + "' is not a variable name");
+            }
+
+            if (result.getParameters().contains(param.getVariableName())) {
+                throw new MuParseException("Invalid left hand side '" + lhs
+                    + "': parameter '" + param + "' appears more than once");
+            }
+
+            result.addParameter(param.getVariableName());
+        }
+
+        return result;
+    }
+
+    /**
+     * Parses the whole of the given text as one expression.
+     *
+     * @param text the text to parse
+     * @param allowEmpty whether an argument list may be empty, which only a
+     *        left hand side allows
+     * @return a MuExpression
+     * @throws MuParseException on null, empty, or syntax it can't parse
+     */
+    private MuExpression parseInput(String text, boolean allowEmpty) throws MuParseException {
+        if (text == null || text.isEmpty()) {
             throw new MuParseException("Mu Expression cannot be null or empty!");
         }
 
-        input = rhs;
+        input = text;
         position = 0;
+        allowEmptyArguments = allowEmpty;
 
         MuExpression expr = parseMuExpression();
         skipWhitespace();
@@ -128,7 +204,8 @@ public class MuParser {
     }
 
     /**
-     * Parses a parenthesized argument list, which must hold at least one argument.
+     * Parses a parenthesized argument list, which must hold at least one
+     * argument unless a left hand side is being parsed.
      *
      * @return the arguments in the order they appear
      */
@@ -140,8 +217,13 @@ public class MuParser {
         skipWhitespace();
 
         if (position < input.length() && input.charAt(position) == ')') {
-            throw new MuParseException("Expected an argument but found ')' at position "
-                + position);
+            if (!allowEmptyArguments) {
+                throw new MuParseException("Expected an argument but found ')' at position "
+                    + position);
+            }
+
+            position++;
+            return arguments;
         }
 
         arguments.add(parseMuExpression());
@@ -176,14 +258,16 @@ public class MuParser {
     }
 
     /**
-     * Consumes a name, which starts with a letter and may then hold digits.
+     * Consumes a name, which starts with a letter and may then hold digits
+     * and underscores.
      *
      * @return the name
      */
     private String consumeName() {
         int start = position;
 
-        while (position < input.length() && Character.isLetterOrDigit(input.charAt(position))) {
+        while (position < input.length() && (Character.isLetterOrDigit(input.charAt(position))
+                || input.charAt(position) == '_')) {
             position++;
         }
 
