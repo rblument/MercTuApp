@@ -150,7 +150,8 @@ CREATE TABLE
     StudentAction ENUM(
       'INFORMATION_MESSAGE',
       'HINT_REQUEST',
-      'MODEL_REQUEST'
+      'MODEL_REQUEST',
+      'MULTIPLE_CHOICE'
     ),
     ActionId INT,
     TimeoutId int,
@@ -178,6 +179,22 @@ CREATE TABLE
     FirstStepIndex int NOT NULL DEFAULT 0,
     PRIMARY KEY (Id),
     UNIQUE (TaskId, SequenceIndex)
+  );
+
+-- One of the answers offered on a MULTIPLE_CHOICE step, listed in
+-- SequenceIndex order. IsCorrect and Feedback stay on the server: the client
+-- is sent the text only, and Feedback is the reply when a wrong choice is
+-- picked (NULL for the tutor's general "try again" message).
+CREATE TABLE
+  StepChoice (
+    Id int NOT NULL,
+    StepId int NOT NULL,
+    SequenceIndex int NOT NULL,
+    Text varchar(512) NOT NULL,
+    IsCorrect TINYINT NOT NULL DEFAULT 0,
+    Feedback varchar(1024) DEFAULT NULL,
+    PRIMARY KEY (Id),
+    UNIQUE (StepId, SequenceIndex)
   );
 
 CREATE TABLE

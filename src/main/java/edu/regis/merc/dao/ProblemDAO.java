@@ -22,6 +22,7 @@ import edu.regis.merc.model.LessonSection;
 import edu.regis.merc.model.MuViewConfiguration;
 import edu.regis.merc.model.Problem;
 import edu.regis.merc.model.Step;
+import edu.regis.merc.model.StepChoice;
 import edu.regis.merc.model.StudentActionKind;
 import edu.regis.merc.model.Task;
 import edu.regis.merc.model.Timeout;
@@ -381,6 +382,7 @@ public class ProblemDAO extends MySqlDAO implements ProblemSvc {
                 step.setViewConfiguration(retrieveViewConfiguration(rs.getInt("ViewConfigId"), conn));
                 // ToDo: ActionId
                 step.setHints(retrieveHints(step.getId(), conn));
+                step.setChoices(retrieveChoices(step.getId(), conn));
                 step.setTimeout(retrieveTimeout(rs.getInt("TimeoutId"), conn));
                 // extractStepSubTypeData(step, subType, subTypeId, conn); //passing extracted
                 // ID, not resultSet
@@ -424,6 +426,44 @@ public class ProblemDAO extends MySqlDAO implements ProblemSvc {
             throw new NonRecoverableException("ProblemDAO-ERR-6" + e.toString(), e);
         } finally {
             close(stmt); // Don't close the connection, retrieve(courseId) will
+        }
+    }
+
+    /**
+     * Extract and return the answers offered on the given step, in the order
+     * they are listed. Only multiple choice steps have any.
+     *
+     * @param stepId the id of the step whose choices are returned
+     * @param conn   an open connection to the DB, which isn't closed by this
+     *               method.
+     * @return the step's choices, possibly empty
+     */
+    private ArrayList<StepChoice> retrieveChoices(int stepId, Connection conn)
+            throws NonRecoverableException {
+        final String sql = """
+                SELECT Id,SequenceIndex,Text,IsCorrect,Feedback
+                FROM StepChoice
+                WHERE StepId = ?
+                ORDER BY SequenceIndex
+                """;
+        ArrayList<StepChoice> choices = new ArrayList<>();
+
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setInt(1, stepId);
+
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    StepChoice choice = new StepChoice(rs.getInt("Id"));
+                    choice.setSequenceIndex(rs.getInt("SequenceIndex"));
+                    choice.setText(rs.getString("Text"));
+                    choice.setCorrect(rs.getBoolean("IsCorrect"));
+                    choice.setFeedback(rs.getString("Feedback"));
+                    choices.add(choice);
+                }
+            }
+            return choices;
+        } catch (SQLException e) {
+            throw new NonRecoverableException("ProblemDAO-ERR-12" + e.toString(), e);
         }
     }
 
