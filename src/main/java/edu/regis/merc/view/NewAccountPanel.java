@@ -80,13 +80,18 @@ public class NewAccountPanel extends GPanel {
     private JButton signInBut;
     private JButton createAcctBut;
     private JButton backBut;
+    private static final String VALIDATION_MESSAGE = "(* Please fix problems highlighted in red.)";
 
     public NewAccountPanel() {
-        super();
+        this(() -> SplashFrame.instance().selectSplash());
+    }
+
+    NewAccountPanel(Runnable back) {
 
         model = new Account();
 
         initComponents();
+        backBut.addActionListener(event -> back.run());
         layoutPanel();
 
         enableButtons(fName.getDocument());
@@ -120,6 +125,7 @@ public class NewAccountPanel extends GPanel {
     }
 
     public void updateFocus() {
+        if (getRootPane() != null) getRootPane().setDefaultButton(createAcctBut);
         fName.requestFocusInWindow();
     }
 
@@ -192,7 +198,6 @@ public class NewAccountPanel extends GPanel {
         createAcctBut = new JButton(CreateAccountAction.instance());
 
         createAcctBut.setEnabled(false);
-        MainFrame.instance().getRootPane().setDefaultButton(createAcctBut);
 
         backBut = new JButton("Back");
         backBut.setEnabled(true);
@@ -282,7 +287,7 @@ public class NewAccountPanel extends GPanel {
         descr.append("\n\n");
         descr.append("Use your university email address as your user id, but ");
         descr.append("DO NOT use your existing university password. Instead,");
-        descr.append("use a different password for the ShaTu tutor.");
+        descr.append("use a different password for the MercTu tutor.");
         panel.addc(descr, 0, 2, 1, 1, 1.0, 1.0,
                 GridBagConstraints.NORTHWEST, GridBagConstraints.BOTH,
                 15, 5, 5, 5);
@@ -392,10 +397,11 @@ public class NewAccountPanel extends GPanel {
                 GridBagConstraints.NORTHWEST, GridBagConstraints.HORIZONTAL,
                 0, 5, 5, 5);
 
-        msg = new JLabel("");
-       // msg.setLabelFor(backBut);
+        msg = new JLabel(VALIDATION_MESSAGE);
         msg.setFont(new Font("Dialog", Font.PLAIN, 10));
         msg.setForeground(new Color(173,7,1));
+        // Keep the buttons in place when the validation message clears.
+        msg.setPreferredSize(msg.getPreferredSize());
 
         panel.addc(msg, 0, 13, 2, 1, 0.0, 0.0,
                 GridBagConstraints.NORTHWEST, GridBagConstraints.NONE,
@@ -543,7 +549,7 @@ public class NewAccountPanel extends GPanel {
 
         } else {
             createAcctBut.setEnabled(false);
-            msg.setText("(* Please fix problems highlighted in red.)");
+            msg.setText(VALIDATION_MESSAGE);
         }
     }
 

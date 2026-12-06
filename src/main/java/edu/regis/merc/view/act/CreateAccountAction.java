@@ -89,26 +89,25 @@ public class CreateAccountAction extends MercGuiAction {
 
         TutorReply reply = SvcFacade.instance().tutorRequest(request);
 
-        String msg;
-        switch (reply.getStatus()) {
-            case "Created":
-                frame.clearNewAccountPanel();
-                msg = "Student user account successfully created\n\n" +
-                        "Press okay and we'll return you to the sign-in screen\n\n" +
-                        "Then, please sign-in to the tutor using this account.";
-                JOptionPane.showMessageDialog(SplashFrame.instance(), msg);
-                frame.selectSplash();
-                break;
-            case "IllegalUserId":
-                msg = "User id already exists: " + account.getUserId();
-                JOptionPane.showMessageDialog(null, msg, "Information",
-                                              JOptionPane.INFORMATION_MESSAGE);
-                break;
-            default: // "ERR" Error should have been logged in tutor.
-                msg = "An unexpected error occurred. Please contact ShaTu support";
-                JOptionPane.showMessageDialog(null, msg, "Error",
-                                              JOptionPane.ERROR_MESSAGE);
+        if (reply != null && "Created".equals(reply.getStatus())) {
+            frame.clearNewAccountPanel();
+            String message = "Student user account successfully created\n\n"
+                    + "Press okay and we'll return you to the sign-in screen\n\n"
+                    + "Then, please sign-in to the tutor using this account.";
+            JOptionPane.showMessageDialog(frame, message);
+            frame.selectSplash();
+        } else {
+            boolean duplicate = reply != null && "IllegalUserId".equals(reply.getStatus());
+            JOptionPane.showMessageDialog(frame, failureMessage(reply, account.getUserId()),
+                    duplicate ? "Information" : "Error",
+                    duplicate ? JOptionPane.INFORMATION_MESSAGE : JOptionPane.ERROR_MESSAGE);
         }
     }
-}
 
+    static String failureMessage(TutorReply reply, String userId) {
+        if (reply != null && "IllegalUserId".equals(reply.getStatus())) {
+            return "User id already exists: " + userId;
+        }
+        return "An unexpected error occurred. Please contact MercTu support.";
+    }
+}
