@@ -34,8 +34,9 @@ mysql -u root -p < setupDB.sql
 ```
 
 It creates the `MercTuTs` database user, rebuilds `MercTuDB`, and seeds the
-"See One" unit — the Zero Function overview problem with its Turing machine,
-lambda expressions, mu-recursive function, hints, and knowledge component.
+"See One" unit — the Zero Function lesson with its Turing machine, lambda
+expressions, mu-recursive function, lesson sections, questions, hints, and
+knowledge component — followed by the successor and projection problems.
 
 > **This destroys any existing `MercTuDB`.** The script begins with
 > `DROP DATABASE IF EXISTS`, so every account, tutoring session, and student
@@ -66,7 +67,7 @@ mysql -u MercTuTs -p MercTuDB -e \
   "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='MercTuDB';"
 ```
 
-Expect **39** tables. If you get 0, your `mysql` client did not process the
+Expect **40** tables. If you get 0, your `mysql` client did not process the
 `SOURCE` lines; run `sql/01_user.sql`, `sql/02_schema.sql`, and
 `sql/03_seed.sql` by hand instead.
 
