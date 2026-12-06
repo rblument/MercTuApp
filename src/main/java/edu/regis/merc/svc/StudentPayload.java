@@ -33,6 +33,8 @@ public class StudentPayload {
      * The database id of the step the student is working on.
      */
     private int stepId;
+
+    /** Persisted occurrence of the step, required for tutoring step actions. */
     private int pendingStepId;
 
     /**
@@ -78,9 +80,13 @@ public class StudentPayload {
         this.stepId = stepId;
     }
 
-    public int getPendingStepId() { return pendingStepId; }
+    public int getPendingStepId() {
+        return pendingStepId;
+    }
 
-    public void setPendingStepId(int pendingStepId) { this.pendingStepId = pendingStepId; }
+    public void setPendingStepId(int pendingStepId) {
+        this.pendingStepId = pendingStepId;
+    }
 
     public RepresentationKind getRepresentation() {
         return representation;

@@ -32,6 +32,7 @@ public class TutorReply {
      */
     private String data = "";
     private Integer remainingAllowance;
+    private Integer revealedAnswerId;
     private transient boolean connectionFailure;
 
     public static TutorReply connectionFailure() {
@@ -42,6 +43,14 @@ public class TutorReply {
 
     public boolean isConnectionFailure() {
         return connectionFailure;
+    }
+
+    public Integer getRevealedAnswerId() {
+        return revealedAnswerId;
+    }
+
+    public void setRevealedAnswerId(int revealedAnswerId) {
+        this.revealedAnswerId = revealedAnswerId;
     }
 
     /**

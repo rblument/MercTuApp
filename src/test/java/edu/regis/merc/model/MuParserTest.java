@@ -4,6 +4,9 @@ import edu.regis.merc.err.MuParseException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
@@ -100,8 +103,88 @@ public class MuParserTest {
     }
 
     @Test
+    void nameMayContainUnderscores() throws MuParseException {
+        assertEquals("add_one(x_1)", new MuParser().parse("add_one(x_1)").toString());
+        assertThrows(MuParseException.class, () -> new MuParser().parse("_x"));
+    }
+
+    @Test
     void nullAndEmptyAreRejected() {
         assertThrows(MuParseException.class, () -> new MuParser().parse(null));
         assertThrows(MuParseException.class, () -> new MuParser().parse(""));
+    }
+
+    // Covers the seeded P function, whose left hand side is "P(x1, x2, x3)".
+    @Test
+    void leftHandSideKeepsItsParametersInOrder() throws MuParseException {
+        LeftHandSide lhs = new MuParser().parseLeftHandSide("P(x1, x2, x3)");
+
+        assertEquals("P", lhs.getName());
+        assertEquals(List.of("x1", "x2", "x3"), lhs.getParameters());
+    }
+
+    @Test
+    void bareNameIsALeftHandSideWithNoParameters() throws MuParseException {
+        LeftHandSide lhs = new MuParser().parseLeftHandSide("c");
+
+        assertEquals("c", lhs.getName());
+        assertTrue(lhs.getParameters().isEmpty());
+    }
+
+    // LeftHandSide.toString() writes a function with no parameters as "c()",
+    // and MuFunctionDAO stores that text, so the parser has to read it back.
+    @Test
+    void leftHandSideReadsBackWhatToStringWrites() throws MuParseException {
+        LeftHandSide none = new LeftHandSide("c");
+        LeftHandSide some = new LeftHandSide("P");
+        some.addParameter("x1");
+        some.addParameter("x2");
+
+        LeftHandSide noneParsed = new MuParser().parseLeftHandSide(none.toString());
+
+        assertEquals("c()", none.toString());
+        assertEquals("c", noneParsed.getName());
+        assertTrue(noneParsed.getParameters().isEmpty());
+        assertTrue(new MuParser().parseLeftHandSide("c( )").getParameters().isEmpty());
+        assertEquals(List.of("x1", "x2"),
+                new MuParser().parseLeftHandSide(some.toString()).getParameters());
+    }
+
+    // MuFunctionDAO parses a row's left and right hand sides with one parser,
+    // so allowing "c()" on the left must not carry over to the right.
+    @Test
+    void emptyArgumentListIsStillRejectedAfterALeftHandSide() throws MuParseException {
+        MuParser parser = new MuParser();
+
+        parser.parseLeftHandSide("c()");
+
+        assertThrows(MuParseException.class, () -> parser.parse("f()"));
+    }
+
+    @Test
+    void leftHandSideParametersMustBeVariables() {
+        assertThrows(MuParseException.class, () -> new MuParser().parseLeftHandSide("f(0)"));
+        assertThrows(MuParseException.class, () -> new MuParser().parseLeftHandSide("f(g(x))"));
+        assertThrows(MuParseException.class, () -> new MuParser().parseLeftHandSide("f((x + y))"));
+    }
+
+    @Test
+    void leftHandSideMustBeANamedFunction() {
+        assertThrows(MuParseException.class, () -> new MuParser().parseLeftHandSide("(x + y)"));
+        assertThrows(MuParseException.class, () -> new MuParser().parseLeftHandSide("0"));
+        assertThrows(MuParseException.class, () -> new MuParser().parseLeftHandSide(null));
+    }
+
+    @Test
+    void leftHandSideRejectsARepeatedParameter() {
+        assertThrows(MuParseException.class, () -> new MuParser().parseLeftHandSide("f(x, x)"));
+    }
+
+    @Test
+    void leftHandSideErrorQuotesTheInput() {
+        MuParseException ex = assertThrows(MuParseException.class,
+                () -> new MuParser().parseLeftHandSide("f(x"));
+
+        assertTrue(ex.getMessage().contains("'f(x'"));
     }
 }

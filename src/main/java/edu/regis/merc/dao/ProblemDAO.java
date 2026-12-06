@@ -18,6 +18,7 @@ import edu.regis.merc.err.NonRecoverableException;
 import edu.regis.merc.err.ObjNotFoundException;
 import edu.regis.merc.model.Hint;
 import edu.regis.merc.model.LCViewConfiguration;
+import edu.regis.merc.model.LessonSection;
 import edu.regis.merc.model.MuViewConfiguration;
 import edu.regis.merc.model.Problem;
 import edu.regis.merc.model.Step;
@@ -296,12 +297,51 @@ public class ProblemDAO extends MySqlDAO implements ProblemSvc {
                 // ToDo: retrieve the ExercisedComponent
                 tasks.add(task);
                 task.setSteps(retrieveSteps(task.getId(), conn));
+                task.setLessonSections(retrieveLessonSections(task.getId(), conn));
             }
             return tasks;
         } catch (SQLException e) {
             throw new NonRecoverableException("ProblemDAO-ERR-4" + e.toString(), e);
         } finally {
             close(stmt); // Don't close the connection, retrieve(courseId) will
+        }
+    }
+
+    /**
+     * Extract and return the background lesson of the given task, in lesson
+     * order.
+     *
+     * @param taskId the id of the task whose lesson is returned
+     * @param conn   an open connection to the DB, which isn't closed by this
+     *               method.
+     * @return the task's lesson sections, possibly empty
+     */
+    private ArrayList<LessonSection> retrieveLessonSections(int taskId, Connection conn)
+            throws NonRecoverableException {
+        final String sql = """
+                SELECT Id,Title,Text,SequenceIndex,FirstStepIndex
+                FROM LessonSection
+                WHERE TaskId = ?
+                ORDER BY SequenceIndex
+                """;
+        ArrayList<LessonSection> sections = new ArrayList<>();
+
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setInt(1, taskId);
+
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    LessonSection section = new LessonSection(rs.getInt("Id"));
+                    section.setTitle(rs.getString("Title"));
+                    section.setText(rs.getString("Text"));
+                    section.setSequenceIndex(rs.getInt("SequenceIndex"));
+                    section.setFirstStepIndex(rs.getInt("FirstStepIndex"));
+                    sections.add(section);
+                }
+            }
+            return sections;
+        } catch (SQLException e) {
+            throw new NonRecoverableException("ProblemDAO-ERR-9" + e.toString(), e);
         }
     }
 
@@ -700,35 +740,25 @@ public class ProblemDAO extends MySqlDAO implements ProblemSvc {
     /**
      * This method facilitates system interoperability by mapping relational MySQL
      * strings into a hierarchical MuFunction AST.
-     * The parameters are read from the 'Name(Param, ...)' form of the Lhs, and
-     * MuParser turns the Rhs into an expression tree, including operations
-     * such as (x + y) and applications such as S(Z(x)).
+     * MuParser reads the name and parameters from the 'Name(Param, ...)' form
+     * of the Lhs, and turns the Rhs into an expression tree, including
+     * operations such as (x + y) and applications such as S(Z(x)).
      *
-     * @throws MuParseException if the Rhs is not a valid mu expression
+     * @throws MuParseException if the Lhs or Rhs is not valid
      */
 
     private MuFunction retrieveMuFunction(int muId, Connection conn)
             throws SQLException, MuParseException {
-        final String sql = "SELECT Name, Lhs, Rhs FROM MuFunction WHERE Id = ?";
+        final String sql = "SELECT Lhs, Rhs FROM MuFunction WHERE Id = ?";
         PreparedStatement stmt = null;
         try {
             stmt = conn.prepareStatement(sql);
             stmt.setInt(1, muId);
             ResultSet rs = stmt.executeQuery();
             if (rs.next()) {
-                String name = rs.getString("Name");
-                String lhsStr = rs.getString("Lhs");
-                String rhsStr = rs.getString("Rhs");
-                LeftHandSide lhs = new LeftHandSide(name);
-                int start = lhsStr.indexOf('(');
-                int end = lhsStr.indexOf(')');
-                if (start != -1 && end != -1) {
-                    String params = lhsStr.substring(start + 1, end);
-                    for (String p : params.split(",")) {
-                        lhs.addParameter(p.trim());
-                    }
-                }
-                MuExpression rhs = new MuParser().parse(rhsStr);
+                MuParser parser = new MuParser();
+                LeftHandSide lhs = parser.parseLeftHandSide(rs.getString("Lhs"));
+                MuExpression rhs = parser.parse(rs.getString("Rhs"));
                 return new MuFunction(muId, lhs, rhs);
             }
         } finally {

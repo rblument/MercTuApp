@@ -13,6 +13,8 @@
 package edu.regis.merc.model;
 
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 
 /**
  * A multi-minute activity that can be skipped or interchanged with other tasks,
@@ -54,6 +56,12 @@ public class Task extends TitledModel {
     private ArrayList<Step> steps;
 
     /**
+     * The background lesson shown beside this task. See LessonSection for how
+     * it builds up as the student works through the steps.
+     */
+    private ArrayList<LessonSection> lessonSections;
+
+    /**
      * Convenience reference to the Problem to which this task belongs
      */
     private Problem problem;
@@ -81,6 +89,8 @@ public class Task extends TitledModel {
         super(id);
 
         this.steps = new ArrayList<>();
+
+        lessonSections = new ArrayList<>();
 
         exercisedComponentIds = new ArrayList<>();
 
@@ -125,6 +135,36 @@ public class Task extends TitledModel {
 
     public Step getStep(int index) {
         return steps.get(index);
+    }
+
+    public void addLessonSection(LessonSection section) {
+        lessonSections.add(section);
+    }
+
+    public ArrayList<LessonSection> getLessonSections() {
+        return lessonSections;
+    }
+
+    public void setLessonSections(ArrayList<LessonSection> lessonSections) {
+        this.lessonSections = lessonSections;
+    }
+
+    /**
+     * Return the lesson sections on screen while the student is on the given
+     * step: every section that has appeared by that step, in lesson order.
+     *
+     * @param stepIndex the sequence index of the student's current step
+     * @return the visible sections, possibly empty
+     */
+    public List<LessonSection> lessonSectionsThrough(int stepIndex) {
+        if (lessonSections == null) {
+            return List.of();
+        }
+
+        return lessonSections.stream()
+                .filter(section -> section.isVisibleAt(stepIndex))
+                .sorted(Comparator.comparingInt(LessonSection::getSequenceIndex))
+                .toList();
     }
 
     public Step lastStep() {

@@ -15,6 +15,7 @@ package edu.regis.merc.svc;
 import edu.regis.merc.err.IllegalArgException;
 import edu.regis.merc.err.NonRecoverableException;
 import edu.regis.merc.err.ObjNotFoundException;
+import edu.regis.merc.model.PendingStep;
 import edu.regis.merc.model.TutoringSession;
 import edu.regis.merc.model.PendingStep;
 
@@ -101,10 +102,6 @@ public interface SessionSvc {
     StepUsage consumeStepAllowance(int sessionId, PendingStep step, String token,
             StepCounter counter, int limit) throws NonRecoverableException;
 
-    /** Save existing correct-answer progression only while the step accepts submissions. */
-    SubmissionSave saveCorrectStep(TutoringSession session, PendingStep answered, String token,
-            int attemptLimit) throws NonRecoverableException;
-
     /**
      * Persist the task and step the given session is now on.
      *
@@ -117,6 +114,16 @@ public interface SessionSvc {
      * @throws NonRecoverableException perhaps see getCause().getErrorCode().
      */
     void updateCurrentTask(TutoringSession session) throws NonRecoverableException;
+
+    /**
+     * Save a completed occurrence and its destination together, provided the presented
+     * token and unfinished occurrence are still current at the time of the write.
+     *
+     * @param attemptLimit the submission cap, or null for an answer reveal
+     * @return the result of the guarded transition
+     */
+    SubmissionSave saveProgress(TutoringSession session, PendingStep finished, String presentedToken,
+            boolean changedTask, Integer attemptLimit) throws NonRecoverableException;
 
     /**
      * Delete the session from the database for the given student user id.

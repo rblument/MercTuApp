@@ -23,6 +23,7 @@ class LogoutSessionTest {
         private boolean failSessionLoad;
         private boolean failPasswordReset;
         private int passwordResets;
+        private int progressWrites;
         private int rotations;
         private int nextPendingStepId = 301;
         private int tokenLookups;
@@ -51,27 +52,25 @@ class LogoutSessionTest {
             SessionSvc sessions = proxy(SessionSvc.class, (name, args) -> {
                 if (failDatabase) throw new NonRecoverableException("Test database unavailable");
                 switch (name) {
+                    case "saveProgress":
+                        progressWrites++;
+                        PendingStep next = saved.currentTask().currentStep();
+                        if (next.getId() == Model.DEFAULT_ID) next.setId(nextPendingStepId++);
+                        return SessionSvc.SubmissionSave.SAVED;
                     case "retrieve":
                         sessionLoads++;
                         if (failSessionLoad) throw new NonRecoverableException("Test session load failed");
                         saved.setSecurityToken(stored);
                         return saved;
                     case "retrieveSecurityToken": tokenLookups++; return stored;
-                    case "updateCurrentStep": return null;
-                    case "updateCurrentTask":
-                        saved.currentTask().currentStep().setId(nextPendingStepId++);
-                        return null;
-                    case "saveCorrectStep":
-                        PendingStep next = saved.currentTask().currentStep();
-                        if (next.getId() == Model.DEFAULT_ID) next.setId(nextPendingStepId++);
-                        return SessionSvc.SubmissionSave.SAVED;
                     case "consumeStepAllowance":
                         PendingStep stepToCount = (PendingStep) args[1];
                         assertEquals(stored, args[2]);
-                        assertEquals(SessionSvc.StepCounter.HINTS, args[3]);
-                        int used = stepToCount.getCurrentHintIndex();
+                        boolean hint = args[3] == SessionSvc.StepCounter.HINTS;
+                        int used = hint ? stepToCount.getCurrentHintIndex() : stepToCount.getIncorrectAttempts();
                         if (used >= (int) args[4]) return new SessionSvc.StepUsage(used, false);
-                        stepToCount.setCurrentHintIndex(used + 1);
+                        if (hint) stepToCount.setCurrentHintIndex(used + 1);
+                        else stepToCount.setIncorrectAttempts(used + 1);
                         return new SessionSvc.StepUsage(used + 1, true);
                     case "replaceSecurityToken": stored = (String) args[1]; rotations++; return null;
                     case "revokeSecurityToken":
@@ -84,7 +83,7 @@ class LogoutSessionTest {
             AccountSvc accounts = proxy(AccountSvc.class, (name, args) -> {
                 switch (name) {
                     case "validatePassword": return "correct-password".equals(args[1]) ? Optional.of(account) : Optional.empty();
-                    case "exists": return true;
+                    case "exists": return SessionSvc.SubmissionSave.SAVED;
                     case "retrieve": return account;
                     case "resetPassword":
                         if (failPasswordReset) throw new NonRecoverableException("Test database unavailable");
@@ -387,6 +386,107 @@ class LogoutSessionTest {
     }
 
     @Test void stepAndTaskAdvancementSurviveRepeatedLogoutAndTokenRotation() {
+        completeTasks(false);
+    }
+
+    @Test void answerRevealAdvancesWithinAndAcrossTasks() {
+        completeTasks(true);
+    }
+
+    @Test void unexpectedStepDispatchFailuresReturnCredentialSafeTutorErrors() {
+        Fixture f = new Fixture();
+        PendingStep broken = new PendingStep(300, new Step(120)) {
+            @Override public Step getStep() {
+                throw new IllegalStateException(f.stored);
+            }
+        };
+        f.saved.currentTask().setCurrentStep(broken);
+        java.util.logging.Logger logger = java.util.logging.Logger.getLogger(MercTutor.class.getName());
+        java.util.List<java.util.logging.LogRecord> errors = new java.util.ArrayList<>();
+        java.util.logging.Handler handler = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord record) {
+                if ("ShaTuTutor_ERR_5".equals(record.getMessage())) errors.add(record);
+            }
+            @Override public void flush() { }
+            @Override public void close() { }
+        };
+        logger.addHandler(handler);
+        try {
+            for (ServerRequestType type : new ServerRequestType[] {
+                    ServerRequestType.MODEL_REQUEST, ServerRequestType.COMPLETED_STEP, ServerRequestType.REQUEST_HINT}) {
+                ClientRequest request = new ClientRequest(type);
+                request.setUserId(EMAIL);
+                request.setSecurityToken(f.stored);
+                StudentPayload payload = new StudentPayload(120);
+                payload.setPendingStepId(300);
+                request.setData(gson.toJson(payload));
+                TutorReply reply = f.tutor.request(request);
+                assertEquals(":ERR", reply.getStatus());
+                assertEquals("ShaTuTutor_ERR_5", reply.getData());
+            }
+        } finally {
+            logger.removeHandler(handler);
+        }
+        assertEquals(3, errors.size());
+        for (java.util.logging.LogRecord error : errors) {
+            assertEquals(IllegalStateException.class.getName(), error.getThrown().getMessage());
+            assertNull(error.getThrown().getCause());
+        }
+        assertEquals(0, f.progressWrites);
+        assertFalse(broken.isCompleted());
+    }
+
+    @Test void missingOrMalformedAnswerDataDoesNotCompleteStep() {
+        Fixture f = new Fixture();
+        PendingStep step = f.saved.currentTask().currentStep();
+        ClientRequest request = new ClientRequest(ServerRequestType.MODEL_REQUEST);
+        request.setUserId(EMAIL);
+        request.setSecurityToken(f.stored);
+        StudentPayload payload = new StudentPayload(step.getStep().getId());
+        payload.setPendingStepId(step.getId());
+        request.setData(gson.toJson(payload));
+        for (String data : new String[] {null, "{}", "{\"correctComponentId\":\"invalid\"}"}) {
+            step.getStep().setData(data);
+            TutorReply reply = f.tutor.request(request);
+            assertEquals(":ERR", reply.getStatus());
+            assertNull(reply.getRevealedAnswerId());
+            assertSame(step, f.saved.currentTask().currentStep());
+            assertFalse(step.isCompleted());
+        }
+    }
+
+    @Test void missingOrMalformedGradingDataReturnsTutorErrorWithoutSaving() {
+        Fixture f = new Fixture();
+        PendingTask task = f.saved.currentTask();
+        PendingStep step = task.currentStep();
+        String token = f.stored;
+        ClientRequest request = new ClientRequest(ServerRequestType.COMPLETED_STEP);
+        request.setUserId(EMAIL);
+        request.setSecurityToken(token);
+        StudentPayload payload = new StudentPayload(step.getStep().getId());
+        payload.setPendingStepId(step.getId());
+        payload.setRepresentation(RepresentationKind.LAMBDA_CALCULUS);
+        payload.setSelectedComponentId(101);
+        request.setData(gson.toJson(payload));
+        for (String data : new String[] {null, "", "null", "  \t ", "{}",
+                "{\"representation\":\"LAMBDA_CALCULUS\"}"}) {
+            step.getStep().setData(data);
+            TutorReply reply = f.tutor.request(request);
+            assertEquals(":ERR", reply.getStatus());
+            assertEquals("Unable to grade this step.", reply.getData());
+        }
+        step.getStep().setData("{");
+        TutorReply malformed = f.tutor.request(request);
+        assertEquals(":ERR", malformed.getStatus());
+        assertEquals("Unable to grade this step.", malformed.getData());
+        assertEquals(0, f.progressWrites);
+        assertSame(task, f.saved.currentTask());
+        assertSame(step, task.currentStep());
+        assertFalse(step.isCompleted());
+        assertEquals(token, f.stored);
+    }
+
+    private void completeTasks(boolean reveal) {
         Fixture f = new Fixture();
         Problem problem = new Problem(0);
         for (int taskIndex = 0; taskIndex < 2; taskIndex++) {
@@ -406,15 +506,27 @@ class LogoutSessionTest {
         initial.setCurrentStep(new PendingStep(300, initial.getTask().getSteps().get(0)));
         f.saved.setTasks(new java.util.ArrayList<>(java.util.List.of(initial)));
         for (int stepId = 50; stepId < 54; stepId++) {
-            ClientRequest answer = new ClientRequest(ServerRequestType.COMPLETED_STEP);
+            ClientRequest answer = new ClientRequest(reveal ? ServerRequestType.MODEL_REQUEST : ServerRequestType.COMPLETED_STEP);
             answer.setUserId(EMAIL);
             answer.setSecurityToken(f.stored);
             StudentPayload payload = new StudentPayload(stepId);
             payload.setPendingStepId(f.saved.currentTask().currentStep().getId());
-            payload.setRepresentation(RepresentationKind.LAMBDA_CALCULUS);
-            payload.setSelectedComponentId(101);
+            if (!reveal) {
+                payload.setRepresentation(RepresentationKind.LAMBDA_CALCULUS);
+                payload.setSelectedComponentId(102);
+                answer.setData(gson.toJson(payload));
+                PendingStep before = f.saved.currentTask().currentStep();
+                int writes = f.progressWrites;
+                assertEquals("Incorrect", f.tutor.request(answer).getStatus());
+                assertEquals(writes, f.progressWrites);
+                assertSame(before, f.saved.currentTask().currentStep());
+                assertFalse(before.isCompleted());
+                payload.setSelectedComponentId(101);
+            }
             answer.setData(gson.toJson(payload));
-            assertEquals(stepId == 51 ? "TaskComplete" : "Success", f.tutor.request(answer).getStatus());
+            TutorReply reply = f.tutor.request(answer);
+            assertEquals(stepId == 51 ? "TaskComplete" : "Success", reply.getStatus());
+            assertEquals(reveal ? 101 : null, reply.getRevealedAnswerId());
             assertEquals(stepId + 1, f.saved.currentTask().currentStep().getStep().getId());
             String oldToken = f.stored;
             assertEquals("LoggedOut", f.logout(oldToken).getStatus());
