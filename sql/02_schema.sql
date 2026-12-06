@@ -164,6 +164,22 @@ CREATE TABLE
     PRIMARY KEY (SubStepId)
   );
 
+-- One section of the background lesson the instruction panel shows beside a
+-- task. A section first appears on the step whose SequenceIndex equals
+-- FirstStepIndex and stays visible on every later step, so the lesson builds
+-- up as the student works through the task.
+CREATE TABLE
+  LessonSection (
+    Id int NOT NULL,
+    TaskId int NOT NULL,
+    SequenceIndex int NOT NULL,
+    Title varchar(256) NOT NULL,
+    Text TEXT NOT NULL,
+    FirstStepIndex int NOT NULL DEFAULT 0,
+    PRIMARY KEY (Id),
+    UNIQUE (TaskId, SequenceIndex)
+  );
+
 CREATE TABLE
   ViewConfiguration (
     Id INT NOT NULL,
