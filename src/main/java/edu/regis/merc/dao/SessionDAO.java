@@ -404,6 +404,62 @@ public class SessionDAO extends MySqlDAO implements SessionSvc {
         }
     }
 
+    @Override
+    public StepUsage consumeStepAllowance(int sessionId, PendingStep step, String token,
+            StepCounter counter, int limit) throws NonRecoverableException {
+        Connection conn = null;
+        try {
+            conn = DriverManager.getConnection(getURL());
+            conn.setAutoCommit(false);
+            Counters counters = lockCurrentStep(conn, sessionId, step, token);
+            if (counters == null) return new StepUsage(-1, false);
+            boolean hint = counter == StepCounter.HINTS;
+            int used = hint ? counters.hintsUsed() : counters.incorrectAttempts();
+            if (used >= limit) return new StepUsage(used, false);
+
+            String sql = hint
+                    ? "UPDATE PendingStep SET CurrentHintIndex = ? WHERE Id = ?"
+                    : "UPDATE PendingStep SET IncorrectAttempts = ? WHERE Id = ?";
+            try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+                stmt.setInt(1, used + 1);
+                stmt.setInt(2, step.getId());
+                if (stmt.executeUpdate() != 1) throw new NonRecoverableException("Unable to record step usage.");
+            }
+            conn.commit();
+            return new StepUsage(used + 1, true);
+        } catch (SQLException ex) {
+            throw new NonRecoverableException("Unable to record step usage.", ex);
+        } finally {
+            rollback(conn);
+            close(conn);
+        }
+    }
+
+    /** The token, step pointer, and counters must remain current through the write. */
+    private Counters lockCurrentStep(Connection conn, int sessionId, PendingStep step, String token)
+            throws SQLException {
+        if (token == null || token.isBlank()) return null;
+        String sql = """
+                SELECT p.IncorrectAttempts, p.CurrentHintIndex FROM TutoringSession s
+                JOIN PendingTask t ON t.SessionId = s.Id
+                JOIN PendingStep p ON p.Id = t.PendingStepId AND p.SessionId = s.Id
+                WHERE s.Id = ? AND BINARY s.SecurityToken = BINARY ?
+                    AND p.Id = ? AND p.StepId = ? AND p.IsCompleted = 0
+                FOR UPDATE
+                """;
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setInt(1, sessionId);
+            stmt.setString(2, token);
+            stmt.setInt(3, step.getId());
+            stmt.setInt(4, step.getStep().getId());
+            try (ResultSet rows = stmt.executeQuery()) {
+                return rows.next() ? new Counters(rows.getInt(1), rows.getInt(2)) : null;
+            }
+        }
+    }
+
+    private record Counters(int incorrectAttempts, int hintsUsed) { }
+
     /**
      * {@inheritDoc}
      */
@@ -456,38 +512,23 @@ public class SessionDAO extends MySqlDAO implements SessionSvc {
     }
 
     @Override
-    public boolean saveProgress(TutoringSession session, PendingStep finished, String presentedToken,
-            boolean changedTask) throws NonRecoverableException {
-        if (presentedToken == null || presentedToken.isBlank()) return false;
-
-        // This locking read checks both the login and step occurrence at the write boundary.
-        // Logout and token rotation must wait for the same session row before changing it.
-        final String guard = """
-                SELECT s.Id FROM TutoringSession s
-                JOIN PendingTask t ON t.SessionId = s.Id
-                JOIN PendingStep p ON p.Id = t.PendingStepId AND p.SessionId = s.Id
-                WHERE s.Id = ? AND BINARY s.SecurityToken = BINARY ?
-                    AND p.Id = ? AND p.StepId = ? AND p.IsCompleted = 0
-                FOR UPDATE
-                """;
+    public SubmissionSave saveProgress(TutoringSession session, PendingStep finished, String presentedToken,
+            boolean changedTask, Integer attemptLimit) throws NonRecoverableException {
         try (Connection conn = DriverManager.getConnection(getURL())) {
             conn.setAutoCommit(false);
             try {
-                try (PreparedStatement stmt = conn.prepareStatement(guard)) {
-                    stmt.setInt(1, session.getId());
-                    stmt.setString(2, presentedToken);
-                    stmt.setInt(3, finished.getId());
-                    stmt.setInt(4, finished.getStep().getId());
-                    try (ResultSet rows = stmt.executeQuery()) {
-                        if (!rows.next()) return false;
-                    }
+                Counters counters = lockCurrentStep(conn, session.getId(), finished, presentedToken);
+                if (counters == null) return SubmissionSave.STALE;
+                if (attemptLimit != null && counters.incorrectAttempts() >= attemptLimit) {
+                    return SubmissionSave.EXHAUSTED;
                 }
-
+                finished.setCurrentHintIndex(counters.hintsUsed());
+                finished.setIncorrectAttempts(counters.incorrectAttempts());
                 updatePendingStep(finished, conn);
                 if (changedTask) update(session, conn);
                 if (session.currentTask().currentStep() != finished) writeNextStep(session, conn);
                 conn.commit();
-                return true;
+                return SubmissionSave.SAVED;
             } finally {
                 rollback(conn);
             }
@@ -773,7 +814,10 @@ public class SessionDAO extends MySqlDAO implements SessionSvc {
     private PendingStep retrievePendingStep(int pendingStepId, int sessionId, Task task, Connection conn)
             throws NonRecoverableException {
 
-        final String sql = "SELECT StepId, NotifyTutor, IsCompleted, CurrentHintIndex FROM PendingStep WHERE Id = ?";
+        final String sql = """
+                SELECT StepId, NotifyTutor, IsCompleted, CurrentHintIndex, IncorrectAttempts
+                FROM PendingStep WHERE Id = ?
+                """;
 
         PreparedStatement stmt = null;
 
@@ -794,6 +838,7 @@ public class SessionDAO extends MySqlDAO implements SessionSvc {
                 pStep.setNotifyTutor(rs.getBoolean(2));
                 pStep.setIsCompleted(rs.getBoolean(3));
                 pStep.setCurrentHintIndex(rs.getInt(4));
+                pStep.setIncorrectAttempts(rs.getInt(5));
 
                 return pStep;
             } else {
