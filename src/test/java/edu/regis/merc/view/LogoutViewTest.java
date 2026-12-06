@@ -116,6 +116,7 @@ class LogoutViewTest {
 
     private JTextArea instructions(java.awt.Container container) {
         for (java.awt.Component child : container.getComponents()) {
+            if (child instanceof InstructionPanel) continue; // The lesson column's text areas aren't the instructions.
             if (child instanceof JTextArea area) return area;
             if (child instanceof java.awt.Container nested) {
                 JTextArea area = instructions(nested);

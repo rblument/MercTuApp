@@ -73,8 +73,9 @@ public class MainFrame extends JFrame {
         // Get screen dimensions
         Dimension screenSize = Toolkit.getDefaultToolkit().getScreenSize();
 
-        // Calculate the initial size (80% of the splashFrame width)
-        int width = (int) (screenSize.width * 0.5);
+        // 70% of the screen's width: the lesson column sits to the left of the
+        // three models, which need about half the screen on their own.
+        int width = (int) (screenSize.width * 0.7);
         int height = (int) (screenSize.height);
         setSize(width, height);
 
