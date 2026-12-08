@@ -36,6 +36,9 @@ public class PendingStep {
     private Step step;
 
     private int currentHintIndex;
+    private int incorrectAttempts;
+    private Integer attemptsRemaining;
+    private Integer hintsRemaining;
 
     /**
      * If true, the GUI immediately notifies the tutor when the student performs
@@ -86,6 +89,30 @@ public class PendingStep {
 
     public void setCurrentHintIndex(int currentHintIndex) {
         this.currentHintIndex = currentHintIndex;
+    }
+
+    public int getIncorrectAttempts() {
+        return incorrectAttempts;
+    }
+
+    public void setIncorrectAttempts(int incorrectAttempts) {
+        this.incorrectAttempts = incorrectAttempts;
+    }
+
+    public Integer getAttemptsRemaining() {
+        return attemptsRemaining;
+    }
+
+    public void setAttemptsRemaining(int attemptsRemaining) {
+        this.attemptsRemaining = attemptsRemaining;
+    }
+
+    public Integer getHintsRemaining() {
+        return hintsRemaining;
+    }
+
+    public void setHintsRemaining(int hintsRemaining) {
+        this.hintsRemaining = hintsRemaining;
     }
 
     public Hint getCurrentHint() {

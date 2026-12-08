@@ -34,7 +34,7 @@ public class StudentPayload {
      */
     private int stepId;
 
-    /** Persisted occurrence of the step, required when revealing an answer. */
+    /** Persisted occurrence of the step, required for tutoring step actions. */
     private int pendingStepId;
 
     /**
@@ -50,7 +50,7 @@ public class StudentPayload {
      * The id of the component the student selected, within the representation
      * named above.
      */
-    private int selectedComponentId;
+    private Integer selectedComponentId;
 
     /**
      * Which hint of the step's hints the student is asking for.
@@ -96,7 +96,7 @@ public class StudentPayload {
         this.representation = representation;
     }
 
-    public int getSelectedComponentId() {
+    public Integer getSelectedComponentId() {
         return selectedComponentId;
     }
 

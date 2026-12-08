@@ -17,6 +17,7 @@ import edu.regis.merc.err.NonRecoverableException;
 import edu.regis.merc.err.ObjNotFoundException;
 import edu.regis.merc.model.PendingStep;
 import edu.regis.merc.model.TutoringSession;
+import edu.regis.merc.model.PendingStep;
 
 /**
  * Specifies the API for Session life-cycle maintenance (CRUD persistence).
@@ -92,6 +93,15 @@ public interface SessionSvc {
      */
     void updateCurrentStep(TutoringSession session) throws NonRecoverableException;
 
+    enum StepCounter { INCORRECT_ATTEMPTS, HINTS }
+    enum SubmissionSave { SAVED, EXHAUSTED, STALE }
+
+    /** Usage after the request, or -1 if the token or occurrence is no longer current. */
+    record StepUsage(int used, boolean consumed) { }
+
+    StepUsage consumeStepAllowance(int sessionId, PendingStep step, String token,
+            StepCounter counter, int limit) throws NonRecoverableException;
+
     /**
      * Persist the task and step the given session is now on.
      *
@@ -109,10 +119,11 @@ public interface SessionSvc {
      * Save a completed occurrence and its destination together, provided the presented
      * token and unfinished occurrence are still current at the time of the write.
      *
-     * @return whether the transition was saved
+     * @param attemptLimit the submission cap, or null for an answer reveal
+     * @return the result of the guarded transition
      */
-    boolean saveProgress(TutoringSession session, PendingStep finished, String presentedToken,
-            boolean changedTask) throws NonRecoverableException;
+    SubmissionSave saveProgress(TutoringSession session, PendingStep finished, String presentedToken,
+            boolean changedTask, Integer attemptLimit) throws NonRecoverableException;
 
     /**
      * Delete the session from the database for the given student user id.

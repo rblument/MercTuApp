@@ -15,6 +15,7 @@ package edu.regis.merc.svc;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonParseException;
+import edu.regis.merc.ServerConfig;
 import edu.regis.merc.err.IllegalArgException;
 import edu.regis.merc.err.NonRecoverableException;
 import edu.regis.merc.err.ObjNotFoundException;
@@ -41,6 +42,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.GregorianCalendar;
+import java.util.List;
 import java.util.Optional;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -95,25 +97,34 @@ public class MercTutor implements TutorSvc {
      * Initialize the tutor singleton (a NoOp).
      */
     public MercTutor() {
-        this(null, null, null, TOKEN_CACHE);
+        this(null, null, null, ServerConfig.DEFAULT_MAX_INCORRECT_ATTEMPTS, ServerConfig.DEFAULT_MAX_HINTS);
     }
 
     private final SessionSvc sessions;
     private final AccountSvc accounts;
     private final StudentModelSvc studentModels;
+    private final int maxIncorrectAttempts;
+    private final int maxHints;
     private final TokenValidationCache tokenCache;
 
-    // Use the real session lifecycle with small test doubles for persistence and authentication.
     MercTutor(SessionSvc sessions, AccountSvc accounts, StudentModelSvc studentModels) {
-        this(sessions, accounts, studentModels, new TokenValidationCache(
-                TokenValidationCache.MAX_ENTRIES, TokenValidationCache.RETENTION, System::nanoTime));
+        this(sessions, accounts, studentModels, ServerConfig.DEFAULT_MAX_INCORRECT_ATTEMPTS,
+                ServerConfig.DEFAULT_MAX_HINTS, new TokenValidationCache(
+                        TokenValidationCache.MAX_ENTRIES, TokenValidationCache.RETENTION, System::nanoTime));
     }
 
     MercTutor(SessionSvc sessions, AccountSvc accounts, StudentModelSvc studentModels,
-            TokenValidationCache tokenCache) {
+            int maxIncorrectAttempts, int maxHints) {
+        this(sessions, accounts, studentModels, maxIncorrectAttempts, maxHints, TOKEN_CACHE);
+    }
+
+    MercTutor(SessionSvc sessions, AccountSvc accounts, StudentModelSvc studentModels,
+            int maxIncorrectAttempts, int maxHints, TokenValidationCache tokenCache) {
         this.sessions = sessions;
         this.accounts = accounts;
         this.studentModels = studentModels;
+        this.maxIncorrectAttempts = maxIncorrectAttempts;
+        this.maxHints = maxHints;
         this.tokenCache = tokenCache;
         gson = new GsonBuilder().setPrettyPrinting().create();
     }
@@ -195,17 +206,19 @@ public class MercTutor implements TutorSvc {
 
         // Security token has been verified or not required (e.g., signIn,
         // createAccount).
-        if (request.getRequestType() == ServerRequestType.MODEL_REQUEST
-                || request.getRequestType() == ServerRequestType.COMPLETED_STEP) {
-            try {
-                return request.getRequestType() == ServerRequestType.MODEL_REQUEST
-                        ? requestModel(request.getData(), request.getSecurityToken())
-                        : completedStep(request.getData(), request.getSecurityToken());
-            } catch (JsonParseException ex) {
-                return new TutorReply(":ERR", "Invalid tutoring step or answer data.");
-            } catch (RuntimeException ex) {
-                return createError("ShaTuTutor_ERR_5", ConnectionDiagnostics.safeCause(ex));
+        try {
+            String data = request.getData();
+            String token = request.getSecurityToken();
+            switch (request.getRequestType()) {
+                case REQUEST_HINT -> { return requestHint(data, token); }
+                case COMPLETED_STEP -> { return completedStep(data, token); }
+                case MODEL_REQUEST -> { return requestModel(data, token); }
+                default -> { /* Other actions use the existing reflection dispatch. */ }
             }
+        } catch (JsonParseException ex) {
+            return new TutorReply(":ERR", "Invalid tutoring step or answer data.");
+        } catch (RuntimeException ex) {
+            return createError("ShaTuTutor_ERR_5", ConnectionDiagnostics.safeCause(ex));
         }
         try {
             Method method = getClass().getMethod(methodName, String.class);
@@ -422,7 +435,7 @@ public class MercTutor implements TutorSvc {
                 rotateToken(session);
                 TutorReply reply = new TutorReply("Authenticated");
 
-                reply.setData(gson.toJson(session));
+                reply.setData(sessionData(session));
 
                 return reply;
 
@@ -472,58 +485,74 @@ public class MercTutor implements TutorSvc {
      * @return a TutorReply, if successful, the status is "Hint" with data being
      *         a displayable hint text string.
      */
-    public TutorReply requestHint(String jsonObj) {
-        System.out.println("--- Server Received Hint Request ---");
-
-        // unpack the json to find out which step the student is on
-        StudentPayload payload = gson.fromJson(jsonObj,
-                StudentPayload.class);
-        int activeStepId = payload.getStepId();
-        int requestedHintIndex = payload.getHintIndex();
-
-        System.out.println("Client requested hint index " + requestedHintIndex + " for Step ID: " + activeStepId);
-        System.out.println("Student requested a hint for Step ID: " + activeStepId);
-
-        // find the step the client is asking about
-        Step requestedStep = null;
-        if (session != null && session.currentTask() != null) {
-            for (Step s : session.currentTask().getTask().getSteps()) {
-                if (s.getId() == activeStepId) {
-                    requestedStep = s;
-                    break;
-                }
-            }
+    private TutorReply requestHint(String jsonObj, String token) {
+        PendingStep step = requestedOccurrence(gson.fromJson(jsonObj, StudentPayload.class));
+        if (step == null) return staleStep();
+        List<String> hints = usableHints(step.getStep());
+        if (hints.isEmpty()) {
+            return allowanceReply("NoHints", "No hints are available for this step.", 0);
         }
-
-        if (requestedStep == null) {
-            return new TutorReply(":ERR", "Step not found in current task.");
+        int limit = Math.min(maxHints, hints.size());
+        try {
+            SessionSvc.StepUsage usage = sessionSvc().consumeStepAllowance(session.getId(), step, token,
+                    SessionSvc.StepCounter.HINTS, limit);
+            if (usage.used() < 0) return staleStep();
+            if (!usage.consumed()) return allowanceReply("NoneLeft", "No hints remain for this step.", 0);
+            // The transaction reserves an index into this same ordered, usable snapshot.
+            return allowanceReply("Hint", hints.get(usage.used() - 1), limit - usage.used());
+        } catch (NonRecoverableException ex) {
+            return createError("Unable to save hint usage.", ex);
         }
+    }
 
-        // grab the hints for this step
-        ArrayList<Hint> hints = requestedStep.getHints();
-        if (hints == null || hints.isEmpty()) {
-            return new TutorReply("Hint", "Sorry, no hints available for this step.");
+    private List<String> usableHints(Step step) {
+        if (step.getHints() == null) return List.of();
+        return step.getHints().stream()
+                .map(Hint::getText)
+                .filter(text -> text != null && !text.isBlank())
+                .toList();
+    }
+
+    private PendingStep requestedOccurrence(StudentPayload payload) {
+        if (session == null || session.getTasks() == null || session.getTasks().isEmpty()) return null;
+        PendingTask task = session.currentTask();
+        PendingStep step = task == null ? null : task.currentStep();
+        if (payload == null || step == null || step.getStep() == null || step.isCompleted()
+                || payload.getPendingStepId() <= 0 || payload.getPendingStepId() != step.getId()
+                || payload.getStepId() != step.getStep().getId()) return null;
+        return step;
+    }
+
+    private TutorReply staleStep() {
+        return new TutorReply(":ERR", "The session or current step has changed. Sign in again to resume.");
+    }
+
+    private TutorReply allowanceReply(String status, String message, int remaining) {
+        TutorReply reply = new TutorReply(status, message);
+        reply.setRemainingAllowance(remaining);
+        return reply;
+    }
+
+    private TutorReply attemptsExhausted() {
+        return allowanceReply("AttemptsExceeded", "No attempts remain for this step. Choose Show Answer.", 0);
+    }
+
+    private String sessionData(TutoringSession current) {
+        PendingTask task = current.currentTask();
+        PendingStep step = task == null ? null : task.currentStep();
+        if (step != null && step.getStep() != null) {
+            int authored = usableHints(step.getStep()).size();
+            step.setAttemptsRemaining(step.isCompleted() ? 0 : Math.max(0, maxIncorrectAttempts - step.getIncorrectAttempts()));
+            step.setHintsRemaining(step.isCompleted() ? 0 : Math.max(0, Math.min(maxHints, authored) - step.getCurrentHintIndex()));
         }
-
-        // ensure the index is safe
-        if (requestedHintIndex >= hints.size()) {
-            requestedHintIndex = 0;
-        }
-
-        // send the hint back
-        String hintText = hints.get(requestedHintIndex).getText();
-        System.out.println("Sending Hint: " + hintText);
-
-        return new TutorReply("Hint", hintText);
+        return gson.toJson(current);
     }
 
     /** Reveal the current answer and advance without grading a response. */
     private TutorReply requestModel(String jsonObj, String presentedToken) {
         StudentPayload payload = gson.fromJson(jsonObj, StudentPayload.class);
-        PendingStep current = currentPendingStep();
-        if (payload == null || current == null || current.getStep() == null || current.isCompleted()
-                || payload.getPendingStepId() <= 0 || current.getId() != payload.getPendingStepId()
-                || current.getStep().getId() != payload.getStepId()) {
+        PendingStep current = requestedOccurrence(payload);
+        if (current == null) {
             return new TutorReply(":ERR", "The requested step is no longer current or is already finished. Sign in again to resume.");
         }
         Integer answer = answerToReveal(current.getStep());
@@ -531,7 +560,7 @@ public class MercTutor implements TutorSvc {
             return new TutorReply(":ERR", "This step does not have answer data configured.");
         }
 
-        TutorReply reply = advanceProgress(current, presentedToken);
+        TutorReply reply = advanceProgress(current, presentedToken, null);
         if (!":ERR".equals(reply.getStatus())) {
             reply.setRevealedAnswerId(answer);
         }
@@ -556,17 +585,24 @@ public class MercTutor implements TutorSvc {
         return answer == null ? null : answer.correctComponentId;
     }
 
-    private PendingStep currentPendingStep() {
-        PendingTask task = session == null ? null : session.currentTask();
-        return task == null ? null : task.currentStep();
-    }
-
-    private TutorReply completedStep(String jsonObj, String presentedToken) {
+    private TutorReply completedStep(String jsonObj, String token) {
         System.out.println("--- Server Received Completed Step ---");
 
         // parse the JSON into the helper object
         StudentPayload payload = gson.fromJson(jsonObj, StudentPayload.class);
         if (payload == null) return new TutorReply(":ERR", "Missing tutoring step.");
+        PendingStep pendingStep = requestedOccurrence(payload);
+        if (pendingStep == null) return staleStep();
+        if (pendingStep.getIncorrectAttempts() >= maxIncorrectAttempts) return attemptsExhausted();
+
+        // Multiple choice steps are graded against their choices, under the same
+        // attempt limit. Every other step is a selection step, graded below.
+        if (pendingStep.getStep().isMultipleChoice()) {
+            return completedChoiceStep(pendingStep, payload, token);
+        }
+        if (payload.getRepresentation() == null || payload.getSelectedComponentId() == null) {
+            return new TutorReply(":ERR", "Select an answer before submitting.");
+        }
         int studentAnswerId = payload.getSelectedComponentId();
         int activeStepId = payload.getStepId();
 
@@ -576,47 +612,19 @@ public class MercTutor implements TutorSvc {
         // The session's own pointer decides which step is being answered, not
         // the id the client sent. Grading one step while advancing another is
         // how a correct answer could leave the student on the same question.
-        PendingStep pendingStep = currentPendingStep();
+        Step currentStep = pendingStep.getStep();
 
-        // getStep() is null when a PendingStep row names a StepId the task does
-        // not contain, which findStepById reports by returning null rather than
-        // failing.
-        Step currentStep = pendingStep == null ? null : pendingStep.getStep();
-
-        if (currentStep == null) {
-            return new TutorReply(":ERR", "No current step in this session.");
+        StepData expectedData;
+        try {
+            expectedData = gson.fromJson(currentStep.getData(), StepData.class);
+        } catch (JsonParseException ex) {
+            LOGGER.log(Level.WARNING, "Malformed stored grading data for step " + activeStepId,
+                    ConnectionDiagnostics.safeCause(ex));
+            return new TutorReply(":ERR", "Unable to grade this step.");
         }
-
-        if (currentStep.getId() != activeStepId || pendingStep.isCompleted()) {
-            // A stale client, or one that advanced on its own. Answering a
-            // step the session has already moved past must not count.
-            System.out.println("Rejected: session is on step " + currentStep.getId()
-                    + ", client submitted step " + activeStepId);
-
-            return new TutorReply(":ERR", "Step " + activeStepId + " is not the current step.");
-        }
-
-        // Multiple choice steps are graded against their choices; every
-        // other step is a selection step and is graded below as it always was.
-        if (currentStep.isMultipleChoice()) {
-            return completedChoiceStep(pendingStep, payload, presentedToken);
-        }
-
-        if (currentStep.getData() == null || currentStep.getData().isEmpty()) {
-            return new TutorReply(":ERR", "This step does not have grading data");
-        }
-
-        StepData expectedData = gson.fromJson(currentStep.getData(), StepData.class);
-
-        if (expectedData == null || expectedData.correctComponentId == null) {
-            return new TutorReply(":ERR", "This step does not have grading data");
-        }
-        if (expectedData.representation == null) {
-            // Grading on the component id alone would accept the same id from
-            // any representation, which is how a lambda question could be
-            // answered by clicking the mu-recursive function.
-            return new TutorReply(":ERR",
-                    "Step " + activeStepId + " does not say which representation it expects.");
+        if (expectedData == null || expectedData.correctComponentId == null || expectedData.representation == null) {
+            LOGGER.log(Level.WARNING, "Incomplete stored grading data for step {0}", activeStepId);
+            return new TutorReply(":ERR", "Unable to grade this step.");
         }
 
         System.out.println("--- Grading Logic ---");
@@ -624,43 +632,70 @@ public class MercTutor implements TutorSvc {
                 + " component " + studentAnswerId);
         System.out.println("Step expects   " + expectedData.representation
                 + " component " + expectedData.correctComponentId);
-
-        if (!isCorrect(expectedData, payload)) {
-            return new TutorReply("Incorrect", TRY_AGAIN);
+        if (isCorrect(expectedData, payload)) {
+            return advanceProgress(pendingStep, token, maxIncorrectAttempts);
         }
-        return advanceProgress(pendingStep, presentedToken);
+        return recordIncorrectAttempt(pendingStep, token, null);
     }
 
     /**
      * Grade the answer to a multiple choice step, which the caller has
-     * already confirmed is the session's current, unfinished step.
+     * already confirmed is the session's current, unfinished step with
+     * attempts remaining.
      *
      * A wrong choice that carries feedback gets that feedback, so the student
-     * hears why that answer is wrong rather than only that it is.
+     * hears why that answer is wrong rather than only that it is. A wrong
+     * choice uses up an attempt, as a wrong selection does.
      *
      * @param pendingStep the session's current step
      * @param payload the answer the client sent
-     * @param presentedToken the token the request was authenticated with
-     * @return Incorrect, an advance status, or ":ERR"
+     * @param token the token the request was authenticated with
+     * @return Incorrect, AttemptsExceeded, an advance status, or ":ERR"
      */
-    private TutorReply completedChoiceStep(PendingStep pendingStep, StudentPayload payload, String presentedToken) {
+    private TutorReply completedChoiceStep(PendingStep pendingStep, StudentPayload payload, String token) {
         Step step = pendingStep.getStep();
 
         if (step.correctChoice() == null) {
-            return new TutorReply(":ERR", "This step does not have grading data");
+            LOGGER.log(Level.WARNING, "Multiple choice step {0} has no correct choice", step.getId());
+            return new TutorReply(":ERR", "Unable to grade this step.");
         }
         if (payload.getSelectedChoiceId() == null) {
             return new TutorReply(":ERR", "Choose one of the answers before submitting.");
         }
 
-        if (!isCorrectChoice(step, payload)) {
-            StepChoice chosen = step.findChoiceById(payload.getSelectedChoiceId());
-            String feedback = chosen == null ? null : chosen.getFeedback();
-
-            return new TutorReply("Incorrect",
-                    feedback == null || feedback.isBlank() ? TRY_AGAIN : feedback + "\n\n" + TRY_AGAIN_SHORT);
+        if (isCorrectChoice(step, payload)) {
+            return advanceProgress(pendingStep, token, maxIncorrectAttempts);
         }
-        return advanceProgress(pendingStep, presentedToken);
+        StepChoice chosen = step.findChoiceById(payload.getSelectedChoiceId());
+        String feedback = chosen == null ? null : chosen.getFeedback();
+        return recordIncorrectAttempt(pendingStep, token, feedback == null || feedback.isBlank() ? null : feedback);
+    }
+
+    /**
+     * Use up one of the step's attempts for a wrong answer and tell the
+     * student how many remain.
+     *
+     * @param pendingStep the session's current step
+     * @param token the token the request was authenticated with
+     * @param feedback why the answer is wrong, shown before the usual reply,
+     *        or null if there is nothing particular to say
+     * @return Incorrect, AttemptsExceeded once the last attempt is used, or ":ERR"
+     */
+    private TutorReply recordIncorrectAttempt(PendingStep pendingStep, String token, String feedback) {
+        try {
+            SessionSvc.StepUsage usage = sessionSvc().consumeStepAllowance(session.getId(), pendingStep, token,
+                    SessionSvc.StepCounter.INCORRECT_ATTEMPTS, maxIncorrectAttempts);
+            if (usage.used() < 0) return staleStep();
+            if (usage.used() >= maxIncorrectAttempts) {
+                TutorReply exhausted = attemptsExhausted();
+                if (feedback != null) exhausted.setData(feedback + "\n\n" + exhausted.getData());
+                return exhausted;
+            }
+            return allowanceReply("Incorrect", feedback == null ? TRY_AGAIN : feedback + "\n\n" + TRY_AGAIN_SHORT,
+                    maxIncorrectAttempts - usage.used());
+        } catch (NonRecoverableException ex) {
+            return createError("Unable to save the incorrect attempt.", ex);
+        }
     }
 
     /**
@@ -682,15 +717,17 @@ public class MercTutor implements TutorSvc {
         return chosen != null && chosen.isCorrect();
     }
 
-    private TutorReply advanceProgress(PendingStep finished, String presentedToken) {
+    private TutorReply advanceProgress(PendingStep finished, String presentedToken, Integer attemptLimit) {
         PendingTask task = session.currentTask();
         finished.setIsCompleted(true);
         try {
             String status = task.advanceStep() ? "Success" : advanceTask(session, task);
-            if (!sessionSvc().saveProgress(session, finished, presentedToken, session.currentTask() != task)) {
-                return new TutorReply(":ERR", "The session or current step has changed. Sign in again to resume.");
-            }
-            return new TutorReply(status, gson.toJson(session));
+            return switch (sessionSvc().saveProgress(session, finished, presentedToken,
+                    session.currentTask() != task, attemptLimit)) {
+                case STALE -> staleStep();
+                case EXHAUSTED -> attemptsExhausted();
+                case SAVED -> new TutorReply(status, sessionData(session));
+            };
         } catch (NonRecoverableException ex) {
             return createError("Unable to save tutoring progress.", ex);
         }
@@ -976,8 +1013,9 @@ public class MercTutor implements TutorSvc {
             return false;
         }
 
-        return expected.correctComponentId != null && expected.representation == submitted.getRepresentation()
-                && expected.correctComponentId == submitted.getSelectedComponentId();
+        return expected.representation == submitted.getRepresentation()
+                && expected.correctComponentId != null
+                && expected.correctComponentId.equals(submitted.getSelectedComponentId());
     }
 
     /**

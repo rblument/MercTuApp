@@ -40,9 +40,10 @@ knowledge component — followed by the successor and projection problems.
 
 > **This destroys any existing `MercTuDB`.** The script begins with
 > `DROP DATABASE IF EXISTS`, so every account, tutoring session, and student
-> model in it is lost. There is no migration path between schema versions —
-> recreating is the supported upgrade. Re-running the script is otherwise
-> safe, and is how you pick up a schema change from `development`.
+> model in it is lost. For an existing database that only lacks the attempt
+> counter, run `sql/migrations/add_pending_step_incorrect_attempts.sql` once
+> against that database before starting the upgraded server. It preserves
+> existing rows and initializes their incorrect-attempt counts to zero.
 
 Run it from the repository root specifically: `setupDB.sql` pulls in the files
 under `sql/` with `SOURCE`, whose paths resolve against your current directory
@@ -149,18 +150,26 @@ Server and client use separate configuration files in
 
 | File | Properties |
 | --- | --- |
-| `server.properties` | `server.port`, `server.tls` |
+| `server.properties` | `server.port`, `server.tls`, `tutoring.maxIncorrectAttempts`, `tutoring.maxHints` |
 | `client.properties` | `server.host`, `server.port`, `server.tls` |
 
-The client reads the same `server.*` keys as the server, so one file passed with
-`--config` configures both sides when they run together.
+One file passed with `--config` can configure both sides. The client accepts
+the two tutoring keys in a shared file. The server validates and enforces them.
 
 Override defaults by passing an external properties file via `--config=<path>`.
 External file overrides classpath defaults. Startup stops with an error if the
 file cannot be read, a port is not a number from 1 to 65535, `--server` and
 `--client` are combined, or an argument is not recognized.
-Missing or blank host and port values use their defaults. Unknown transport
-property keys are rejected; TLS uses `server.tls=true` in the properties file.
+Missing or blank host and port values use their defaults. Unknown property keys
+are rejected. Set `server.tls=true` to enable TLS.
+
+Tutoring limits apply to each pending step and accept integers from `0` to
+`2147483647`. Invalid or blank settings stop startup.
+
+| Key | Default | Behavior at zero |
+| --- | --- | --- |
+| `tutoring.maxIncorrectAttempts` | `3` | Show Answer only. Answer submission is disabled. |
+| `tutoring.maxHints` | `2` | Hints are disabled. With a positive limit, the server also stops when usable authored hints run out. |
 
 **Examples:**
 
