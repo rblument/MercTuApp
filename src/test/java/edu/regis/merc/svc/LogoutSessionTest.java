@@ -261,15 +261,35 @@ class LogoutSessionTest {
         assertFalse(step.isCompleted());
     }
 
+    @Test void multipleChoiceAnswersOnlyCountForTheCurrentStepOccurrence() {
+        Fixture f = new Fixture();
+        PendingStep step = multipleChoiceStep(f);
+        int writes = f.progressWrites;
+
+        // A missing occurrence id (as an older client sent) and a mismatched one.
+        for (int occurrence : new int[] {0, step.getId() + 1}) {
+            for (ServerRequestType type : new ServerRequestType[] {
+                    ServerRequestType.COMPLETED_STEP, ServerRequestType.MODEL_REQUEST}) {
+                TutorReply reply = f.tutor.request(choiceRequest(f, type, 1200, occurrence));
+                assertEquals(":ERR", reply.getStatus(), type + " with occurrence " + occurrence);
+            }
+        }
+        assertFalse(step.isCompleted(), "A stale occurrence must not advance the student");
+        assertEquals(0, step.getIncorrectAttempts());
+        assertEquals(writes, f.progressWrites);
+
+        TutorReply correct = f.tutor.request(choiceRequest(f, ServerRequestType.COMPLETED_STEP, 1200));
+        assertEquals("Success", correct.getStatus());
+        assertNull(correct.getRevealedAnswerId());
+        assertEquals(writes + 1, f.progressWrites);
+        assertTrue(step.isCompleted());
+        assertEquals(0, step.getIncorrectAttempts(), "A correct answer must not use an attempt");
+        assertEquals(121, f.saved.currentTask().currentStep().getStep().getId());
+    }
+
     @Test void multipleChoiceAnswersUseAttemptsAndKeepTheirFeedback() {
         Fixture f = new Fixture(2, 2);
-        PendingStep step = f.saved.currentTask().currentStep();
-        Step question = step.getStep();
-        question.setStudentAction(StudentActionKind.MULTIPLE_CHOICE);
-        question.addChoice(choice(1200, true, null));
-        question.addChoice(choice(1201, false, "Z gives back 0 whatever the input is."));
-        question.addChoice(choice(1202, false, null));
-        f.saved.currentTask().getTask().addStep(new Step(121));
+        PendingStep step = multipleChoiceStep(f);
 
         assertEquals(":ERR", f.tutor.request(choiceRequest(f, ServerRequestType.COMPLETED_STEP, null)).getStatus());
         assertEquals(0, step.getIncorrectAttempts(), "Submitting without a choice must not use an attempt");
@@ -299,10 +319,26 @@ class LogoutSessionTest {
         assertEquals(121, f.saved.currentTask().currentStep().getStep().getId());
     }
 
+    /** Make the fixture's current step a multiple choice step, with a step after it to advance to. */
+    private PendingStep multipleChoiceStep(Fixture f) {
+        PendingStep step = f.saved.currentTask().currentStep();
+        Step question = step.getStep();
+        question.setStudentAction(StudentActionKind.MULTIPLE_CHOICE);
+        question.addChoice(choice(1200, true, null));
+        question.addChoice(choice(1201, false, "Z gives back 0 whatever the input is."));
+        question.addChoice(choice(1202, false, null));
+        f.saved.currentTask().getTask().addStep(new Step(121));
+        return step;
+    }
+
     private ClientRequest choiceRequest(Fixture f, ServerRequestType type, Integer choiceId) {
+        return choiceRequest(f, type, choiceId, f.saved.currentTask().currentStep().getId());
+    }
+
+    private ClientRequest choiceRequest(Fixture f, ServerRequestType type, Integer choiceId, int occurrence) {
         PendingStep step = f.saved.currentTask().currentStep();
         StudentPayload payload = new StudentPayload(step.getStep().getId());
-        payload.setPendingStepId(step.getId());
+        payload.setPendingStepId(occurrence);
         payload.setSelectedChoiceId(choiceId);
         ClientRequest request = new ClientRequest(type);
         request.setUserId(EMAIL);
