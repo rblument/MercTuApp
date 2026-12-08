@@ -17,6 +17,27 @@ class TlsConfigTest {
         return file.toString();
     }
 
+    @Test void tutoringLimitsDefaultAndAllowServerOverridesIncludingZero() throws Exception {
+        ServerConfig defaults = new ServerConfig();
+        assertEquals(3, defaults.getMaxIncorrectAttempts());
+        assertEquals(2, defaults.getMaxHints());
+        String overrides = file("tutoring.maxIncorrectAttempts=0\ntutoring.maxHints=5\n");
+        ServerConfig config = new ServerConfig(overrides);
+        assertEquals(0, config.getMaxIncorrectAttempts());
+        assertEquals(5, config.getMaxHints());
+        assertEquals(ClientConfig.DEFAULT_PORT, new ClientConfig(overrides).getPort());
+    }
+
+    @Test void invalidTutoringLimitsFailAtStartup() throws Exception {
+        for (String key : new String[] {"tutoring.maxIncorrectAttempts", "tutoring.maxHints"}) {
+            for (String value : new String[] {"", "-1", "invalid", "2147483648"}) {
+                String path = file(key + "=" + value);
+                IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new ServerConfig(path));
+                assertTrue(ex.getMessage().contains(key));
+            }
+        }
+    }
+
     @Test void defaultsPreservePlaintextAndTlsSelects53641() throws Exception {
         assertFalse(new ClientConfig().isTls());
         assertEquals(53640, new ClientConfig().getPort());
@@ -83,7 +104,7 @@ class TlsConfigTest {
 
     @Test void unknownTlsPropertiesFailForBothRolesWithoutExposingValues() throws Exception {
         for (String key : new String[] {"server.tsl", "server.ssl", "client.tls", "server.tls.enabled",
-                "Server.TLS", "javax.net.ssl.trustStore"}) {
+                "Server.TLS", "javax.net.ssl.trustStore", "tutoring.maxHint"}) {
             String path = file(key + "=sensitive-value\n");
             IllegalArgumentException client = assertThrows(IllegalArgumentException.class, () -> new ClientConfig(path));
             IllegalArgumentException server = assertThrows(IllegalArgumentException.class, () -> new ServerConfig(path));
@@ -112,12 +133,18 @@ class TlsConfigTest {
         java.lang.reflect.Method parse = MercApp.class.getDeclaredMethod("parseArgs", String[].class);
         parse.setAccessible(true);
         for (boolean tls : new boolean[] {false, true}) {
-            String path = file("server.host=localhost\nserver.port=12345\nserver.tls=" + tls + "\n");
+            String path = file("server.host=localhost\nserver.port=12345\nserver.tls=" + tls
+                    + "\ntutoring.maxIncorrectAttempts=0\ntutoring.maxHints=5\n");
             assertEquals(tls, new ClientConfig(path).isTls());
             assertEquals(tls, new ServerConfig(path).isTls());
             assertEquals(12345, new ClientConfig(path).getPort());
             assertEquals(12345, new ServerConfig(path).getPort());
             assertEquals("BOTH", parse.invoke(null, (Object) new String[] {"--config=" + path}).toString());
+            var field = MercApp.class.getDeclaredField("serverConfig");
+            field.setAccessible(true);
+            ServerConfig loaded = (ServerConfig) field.get(null);
+            assertEquals(0, loaded.getMaxIncorrectAttempts());
+            assertEquals(5, loaded.getMaxHints());
             assertEquals("CLIENT", parse.invoke(null, (Object) new String[] {"--client", "--config=" + path}).toString());
             assertEquals("SERVER", parse.invoke(null, (Object) new String[] {"--server", "--config=" + path}).toString());
         }

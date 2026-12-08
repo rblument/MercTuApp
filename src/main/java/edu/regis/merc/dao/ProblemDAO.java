@@ -408,7 +408,7 @@ public class ProblemDAO extends MySqlDAO implements ProblemSvc {
 
     private ArrayList<Hint> retrieveHints(int stepId, Connection conn)
             throws NonRecoverableException {
-        final String sql = "SELECT Id,Text,SequenceIndex FROM Hint WHERE StepId = ?";
+        final String sql = "SELECT Id,Text,SequenceIndex FROM Hint WHERE StepId = ? ORDER BY SequenceIndex, Id";
         ArrayList<Hint> hints = new ArrayList<>();
         PreparedStatement stmt = null;
         try {

@@ -51,12 +51,20 @@ class LogoutViewTest {
     }
 
     @Test void lostSubmissionReplyRequiresSignInEvenAfterFailedLogout() throws Exception {
+        assertRecoveryAfterUnconfirmedSubmit(TutorReply.connectionFailure());
+    }
+
+    @Test void nullSubmissionReplyRequiresSignInEvenAfterFailedLogout() throws Exception {
+        assertRecoveryAfterUnconfirmedSubmit(null);
+    }
+
+    private void assertRecoveryAfterUnconfirmedSubmit(TutorReply unconfirmed) throws Exception {
         AtomicInteger submissions = new AtomicInteger();
         AtomicInteger logouts = new AtomicInteger();
         TutoringSessionView view = view(request -> {
             if (request.getRequestType() == ServerRequestType.COMPLETED_STEP) {
                 submissions.incrementAndGet();
-                return TutorReply.connectionFailure();
+                return unconfirmed;
             }
             assertEquals(ServerRequestType.LOGOUT, request.getRequestType());
             return logouts.incrementAndGet() == 1 ? new TutorReply(":ERR") : new TutorReply("LoggedOut");
@@ -78,7 +86,14 @@ class LogoutViewTest {
             assertSame(original, owner.get());
             assertFalse(original.currentTask().currentStep().isCompleted());
             assertRecoveryState(view);
-            button(view, "Submit").doClick(0);
+            // Invoke the action listeners directly so disabled buttons cannot hide a missing recovery guard.
+            for (String label : new String[] {"Submit", "Hint", "Show Answer"}) {
+                var action = button(view, label);
+                for (var listener : action.getActionListeners()) {
+                    listener.actionPerformed(new java.awt.event.ActionEvent(action,
+                            java.awt.event.ActionEvent.ACTION_PERFORMED, label));
+                }
+            }
             assertEquals(1, submissions.get());
             button(view, "Logout").doClick(0);
         });
@@ -87,21 +102,72 @@ class LogoutViewTest {
         SwingUtilities.invokeAndWait(() -> {
             assertSame(original, view.getModel());
             assertRecoveryState(view);
+            TutorReply allowance = new TutorReply("Incorrect");
+            allowance.setRemainingAllowance(2);
+            view.applyAllowance(allowance, false);
+            view.applyAllowance(allowance, true);
+            assertEquals(2, original.currentTask().currentStep().getAttemptsRemaining());
+            assertEquals(2, original.currentTask().currentStep().getHintsRemaining());
+            assertRecoveryState(view);
             button(view, "Logout").doClick(0);
         });
         await(returnedToSignIn::get);
         SwingUtilities.invokeAndWait(() -> {
             assertNull(view.getModel());
             TutoringSession restored = sessionAt(51, "rotated-token");
+            restored.currentTask().currentStep().setAttemptsRemaining(0);
+            restored.currentTask().currentStep().setHintsRemaining(1);
             view.setModel(restored);
             assertSame(restored, owner.get());
-            assertEquals(restored.getCurrentInstructions(), instructions(view).getText());
-            for (String label : new String[] {"Submit", "Hint", "Show Answer", "Logout"}) {
+            assertEquals(restored.getCurrentInstructions() + "\n\nNo attempts remain for this step. Choose Show Answer.",
+                    instructions(view).getText());
+            assertFalse(button(view, "Submit").isEnabled());
+            for (String label : new String[] {"Hint", "Show Answer", "Logout"}) {
                 assertTrue(button(view, label).isEnabled(), label);
             }
         });
         assertEquals(1, submissions.get());
         assertEquals(2, logouts.get());
+    }
+
+    @Test void multipleChoiceSubmitSendsTheChoiceAndItsStepOccurrence() throws Exception {
+        AtomicReference<edu.regis.merc.svc.StudentPayload> sent = new AtomicReference<>();
+        TutoringSessionView view = view(request -> {
+            assertEquals(ServerRequestType.COMPLETED_STEP, request.getRequestType());
+            sent.set(new com.google.gson.Gson().fromJson(request.getData(), edu.regis.merc.svc.StudentPayload.class));
+            return TutorReply.connectionFailure(); // Ends the submit without a dialog.
+        });
+        TutoringSession session = sessionAt(57, "current-token");
+        edu.regis.merc.model.Step question = session.currentTask().currentStep().getStep();
+        question.setStudentAction(edu.regis.merc.model.StudentActionKind.MULTIPLE_CHOICE);
+        for (int id : new int[] {570, 571}) {
+            edu.regis.merc.model.StepChoice choice = new edu.regis.merc.model.StepChoice(id);
+            choice.setText("Choice " + id);
+            question.addChoice(choice);
+        }
+        SwingUtilities.invokeAndWait(() -> {
+            view.setModel(session);
+            choiceView(view).select(571);
+            button(view, "Submit").doClick(0);
+        });
+
+        assertNotNull(sent.get(), "The answer was not submitted");
+        assertEquals(57, sent.get().getStepId());
+        assertEquals(557, sent.get().getPendingStepId(), "The server rejects a submit without its step occurrence");
+        assertEquals(571, sent.get().getSelectedChoiceId());
+        assertNull(sent.get().getRepresentation());
+        assertNull(sent.get().getSelectedComponentId());
+    }
+
+    private MultipleChoiceView choiceView(java.awt.Container container) {
+        for (java.awt.Component child : container.getComponents()) {
+            if (child instanceof MultipleChoiceView found) return found;
+            if (child instanceof java.awt.Container nested) {
+                MultipleChoiceView found = choiceView(nested);
+                if (found != null) return found;
+            }
+        }
+        return null;
     }
 
     private void assertRecoveryState(TutoringSessionView view) {
@@ -347,7 +413,13 @@ class LogoutViewTest {
             int stepId = 51 + i;
             TutoringSession returned = sessionAt(stepId, "server-token");
             returned.currentTask().currentStep().setIsCompleted(i == statuses.length - 1);
+            boolean restoredExhausted = i == 1;
+            if (restoredExhausted) {
+                returned.currentTask().currentStep().setAttemptsRemaining(0);
+                returned.currentTask().currentStep().setHintsRemaining(1);
+            }
             TutorReply reply = new TutorReply(statuses[i], gson.toJson(returned));
+            boolean checkAllowances = i == 0;
             SwingUtilities.invokeAndWait(() -> {
                 view.setSessionListener(owner::set);
                 if (reveal) {
@@ -371,8 +443,30 @@ class LogoutViewTest {
                 assertEquals("server-token", owner.get().getSecurityToken());
                 assertEquals(returned.currentTask().currentStep().isCompleted(),
                         owner.get().currentTask().currentStep().isCompleted());
-                assertTrue(button(view, "Submit").isEnabled());
-                assertEquals(returned.getCurrentInstructions(), instructions(view).getText());
+                assertEquals(!restoredExhausted && !returned.currentTask().currentStep().isCompleted(),
+                        button(view, "Submit").isEnabled());
+                String expectedInstructions = returned.getCurrentInstructions();
+                if (restoredExhausted) {
+                    expectedInstructions += "\n\nNo attempts remain for this step. Choose Show Answer.";
+                }
+                assertEquals(expectedInstructions, instructions(view).getText());
+                if (restoredExhausted) {
+                    assertFalse(button(view, "Submit").isEnabled());
+                    assertTrue(button(view, "Show Answer").isEnabled());
+                    assertTrue(button(view, "Hint").isEnabled());
+                }
+                if (checkAllowances) {
+                    TutorReply attempts = new TutorReply("AttemptsExceeded");
+                    attempts.setRemainingAllowance(0);
+                    view.applyAllowance(attempts, false);
+                    assertFalse(button(view, "Submit").isEnabled());
+                    assertTrue(button(view, "Show Answer").isEnabled());
+                    assertTrue(button(view, "Hint").isEnabled());
+                    TutorReply hints = new TutorReply("Hint");
+                    hints.setRemainingAllowance(0);
+                    view.applyAllowance(hints, true);
+                    assertFalse(button(view, "Hint").isEnabled());
+                }
             });
         }
         SwingUtilities.invokeAndWait(view::logout);

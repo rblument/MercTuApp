@@ -321,7 +321,13 @@ public class TutoringSessionView extends GPanel {
 
     private void updateTutorInstructions() {
         String instructions = model.getCurrentInstructions();
-        tutorView.setInstructions(awaitingSessionRestore ? RECOVERY_GUIDANCE + "\n\n" + instructions : instructions);
+        PendingStep current = currentStep();
+        if (awaitingSessionRestore) {
+            instructions = RECOVERY_GUIDANCE + "\n\n" + instructions;
+        } else if (current != null && !current.isCompleted() && Integer.valueOf(0).equals(current.getAttemptsRemaining())) {
+            instructions += "\n\nNo attempts remain for this step. Choose Show Answer.";
+        }
+        tutorView.setInstructions(instructions);
     }
 
     private void initCoreViews() {
@@ -413,7 +419,8 @@ public class TutoringSessionView extends GPanel {
         closeButton.addActionListener(e -> MainFrame.instance().requestClose());
 
         submitButton.addActionListener(e -> {
-            if (awaitingSessionRestore) return;
+            PendingStep step = currentStep();
+            if (!isTutoringActive(step) || Integer.valueOf(0).equals(step.getAttemptsRemaining())) return;
 
             // A multiple choice step is answered with the picked choice; any
             // other step with the component selected in a model, as before.
@@ -432,6 +439,7 @@ public class TutoringSessionView extends GPanel {
                 int currentStepId = model.currentTask().currentStep().getStep().getId();
 
                 StudentPayload payload = new StudentPayload(currentStepId);
+                payload.setPendingStepId(step.getId());
                 if (multipleChoice) {
                     payload.setSelectedChoiceId(selectedChoiceId);
                 } else {
@@ -442,7 +450,7 @@ public class TutoringSessionView extends GPanel {
 
                 TutorReply reply = tutorRequests.apply(request);
 
-                if (reply != null && reply.isConnectionFailure()) {
+                if (reply == null || reply.isConnectionFailure()) {
                     awaitingSessionRestore = true;
                     refreshTutoringButtons();
                     updateTutorInstructions();
@@ -472,8 +480,10 @@ public class TutoringSessionView extends GPanel {
                     applySession(reply);
                     JOptionPane.showMessageDialog(this, "Correct! You have completed this unit.", "Unit Complete",
                             JOptionPane.INFORMATION_MESSAGE);
-                } else if ("Incorrect".equals(reply.getStatus())) {
-                    JOptionPane.showMessageDialog(this, reply.getData(), "Incorrect", JOptionPane.WARNING_MESSAGE);
+                } else if ("Incorrect".equals(reply.getStatus()) || "AttemptsExceeded".equals(reply.getStatus())) {
+                    applyAllowance(reply, false);
+                    String title = "AttemptsExceeded".equals(reply.getStatus()) ? "Attempt limit reached" : "Incorrect";
+                    JOptionPane.showMessageDialog(this, reply.getData(), title, JOptionPane.WARNING_MESSAGE);
                 } else {
                     JOptionPane.showMessageDialog(this, "System Error: " + reply.getData(), "Error",
                             JOptionPane.ERROR_MESSAGE);
@@ -485,18 +495,12 @@ public class TutoringSessionView extends GPanel {
         });
 
         hintButton.addActionListener(e -> {
-            if (model == null || model.currentTask() == null || model.currentTask().currentStep() == null) {
-                JOptionPane.showMessageDialog(this, "No active step to get a hint for.");
-                return;
-            }
-
-            PendingStep pStep = model.currentTask().currentStep();
+            PendingStep pStep = currentStep();
+            if (!isTutoringActive(pStep) || Integer.valueOf(0).equals(pStep.getHintsRemaining())) return;
             int currentStepId = pStep.getStep().getId();
-            int currentHintIndex = pStep.getCurrentHintIndex();
 
-            // send the step ID and the hint index
             StudentPayload payload = new StudentPayload(currentStepId);
-            payload.setHintIndex(currentHintIndex);
+            payload.setPendingStepId(pStep.getId());
             String jsonPayload = gson.toJson(payload);
 
             ClientRequest request = new ClientRequest(ServerRequestType.REQUEST_HINT);
@@ -505,7 +509,8 @@ public class TutoringSessionView extends GPanel {
             request.setData(jsonPayload);
 
             // send it to the server
-            TutorReply reply = SvcFacade.instance().tutorRequest(request);
+            TutorReply reply = tutorRequests.apply(request);
+            applyAllowance(reply, true);
 
             // display the hint and advance
             if ("Hint".equals(reply.getStatus())) {
@@ -514,21 +519,14 @@ public class TutoringSessionView extends GPanel {
                 String baseInstructions = model.getCurrentInstructions();
                 tutorView.setInstructions(baseInstructions + "\n\nHINT: " + reply.getData());
 
-                // advance the local hint index so the next click gets the next hint
-                pStep.setCurrentHintIndex(currentHintIndex + 1);
-
             } else {
                 JOptionPane.showMessageDialog(this, reply.getData(), "Hint Error", JOptionPane.ERROR_MESSAGE);
             }
         });
 
         showAnswerButton.addActionListener(e -> {
-            if (model == null || model.currentTask() == null || model.currentTask().currentStep() == null) {
-                return;
-            }
-
-            PendingStep current = model.currentTask().currentStep();
-            if (current.getStep() == null || current.isCompleted()) return;
+            PendingStep current = currentStep();
+            if (!isTutoringActive(current)) return;
             StudentPayload payload = new StudentPayload(current.getStep().getId());
             payload.setPendingStepId(current.getId());
 
@@ -538,7 +536,7 @@ public class TutoringSessionView extends GPanel {
             request.setSecurityToken(model.getSecurityToken());
             request.setData(gson.toJson(payload));
 
-            TutorReply reply = SvcFacade.instance().tutorRequest(request);
+            TutorReply reply = tutorRequests.apply(request);
 
             if (!applyAnswerReveal(reply, message -> JOptionPane.showMessageDialog(
                     this, message, "Answer Revealed", JOptionPane.INFORMATION_MESSAGE))) {
@@ -674,10 +672,28 @@ public class TutoringSessionView extends GPanel {
         refreshTutoringButtons();
     }
 
+    private PendingStep currentStep() {
+        return currentStepOf(model);
+    }
+
+    void applyAllowance(TutorReply reply, boolean hint) {
+        PendingStep step = currentStep();
+        if (step == null || reply.getRemainingAllowance() == null) return;
+        if (hint) step.setHintsRemaining(reply.getRemainingAllowance());
+        else step.setAttemptsRemaining(reply.getRemainingAllowance());
+        refreshTutoringButtons();
+    }
+
+    private boolean isTutoringActive(PendingStep step) {
+        return !cleanupPending && !awaitingSessionRestore && step != null
+                && step.getStep() != null && !step.isCompleted();
+    }
+
     private void refreshTutoringButtons() {
-        boolean enabled = !cleanupPending && !awaitingSessionRestore;
-        submitButton.setEnabled(enabled);
-        hintButton.setEnabled(enabled);
-        showAnswerButton.setEnabled(enabled);
+        PendingStep step = currentStep();
+        boolean active = isTutoringActive(step);
+        submitButton.setEnabled(active && !Integer.valueOf(0).equals(step.getAttemptsRemaining()));
+        hintButton.setEnabled(active && !Integer.valueOf(0).equals(step.getHintsRemaining()));
+        showAnswerButton.setEnabled(active);
     }
 }
