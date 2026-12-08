@@ -211,24 +211,25 @@ VALUES
    'Z(x) = 0 and the Turing machine look nothing alike, but they compute the same function: whatever Natural number they are given, the result is 0. Recognizing one computation across different notations is what this tutor is for. The next problems do the same for the other two starting points: successor, which adds one, and projection, which picks out one of the values it is given.',
    8);
 
--- Choice ids are the step id times ten plus a number, and the one ending in
--- 0 is correct. SequenceIndex sets the order on screen, which is varied so
--- the correct answer is not always in the same place. Every wrong choice
--- says why it is wrong.
+-- SequenceIndex sets the order on screen, which is varied so the correct
+-- answer is not always in the same place. Choice ids are sent to the client,
+-- so they follow that order (the step id times ten plus the SequenceIndex)
+-- and say nothing about which choice is correct. Every wrong choice says why
+-- it is wrong.
 INSERT INTO
   StepChoice (Id, StepId, SequenceIndex, Text, IsCorrect, Feedback)
 VALUES
-  (570, 57, 1, '0', 1, NULL),
-  (571, 57, 0, '7', 0,
+  (570, 57, 0, '7', 0,
    '7 is the input. The zero function gives back the same result, 0, whatever its input is.'),
+  (571, 57, 1, '0', 1, NULL),
   (572, 57, 2, '8', 0,
    '8 is the Natural number after 7, which is what the successor function gives. The zero function always gives back 0.'),
 
-  (590, 59, 2, 'The parameter x does not appear on the right-hand side, so the result never uses it.', 1, NULL),
-  (591, 59, 0, 'x is always 0, so the 0 on the right-hand side is really x.', 0,
+  (590, 59, 0, 'x is always 0, so the 0 on the right-hand side is really x.', 0,
    'x can be any Natural number: in Z(7), x is 7. Look at where x appears in the definition.'),
-  (592, 59, 1, 'Z only accepts 0 as its input, so there is only one input it is ever given.', 0,
+  (591, 59, 1, 'Z only accepts 0 as its input, so there is only one input it is ever given.', 0,
    'Z accepts any Natural number, as Z(4) and Z(100) show. Look at the right-hand side of Z(x) = 0.'),
+  (592, 59, 2, 'The parameter x does not appear on the right-hand side, so the result never uses it.', 1, NULL),
 
   (600, 60, 0, 'None. The body is just z.', 1, NULL),
   (601, 60, 1, 'Once.', 0,
@@ -236,17 +237,17 @@ VALUES
   (602, 60, 2, 'Twice, once for each lambda.', 0,
    'Each lambda introduces a parameter; it does not apply anything. Count the uses of s in the body instead.'),
 
-  (620, 62, 1, 'A single 0, whatever the input was.', 1, NULL),
-  (621, 62, 0, 'The input, unchanged.', 0,
+  (620, 62, 0, 'The input, unchanged.', 0,
    'In Q0 the machine writes a blank over each 1 it reads, so the input does not survive.'),
+  (621, 62, 1, 'A single 0, whatever the input was.', 1, NULL),
   (622, 62, 2, 'The input with one more 1 added.', 0,
    'Adding one more 1 would compute the successor function. This machine writes blanks over the 1s instead.'),
 
-  (630, 63, 2, 'The number 0 that they both give back, written in lambda calculus.', 1, NULL),
-  (631, 63, 0, 'A third way of writing the zero function, with s as its input.', 0,
+  (630, 63, 0, 'A third way of writing the zero function, with s as its input.', 0,
    's is not an input number: it is the function a number applies. \\s.\\z.z is a number, the 0 that the zero function gives back.'),
-  (632, 63, 1, 'The successor function, written in lambda calculus.', 0,
-   'Successor would apply s one more time. \\s.\\z.z applies it no times, which makes it the number 0.');
+  (631, 63, 1, 'The successor function, written in lambda calculus.', 0,
+   'Successor would apply s one more time. \\s.\\z.z applies it no times, which makes it the number 0.'),
+  (632, 63, 2, 'The number 0 that they both give back, written in lambda calculus.', 1, NULL);
 
 -- Hints for the new steps. The hints for steps 50 and 51 are further down,
 -- with the lambda calculus data. The second hint on each step gives the

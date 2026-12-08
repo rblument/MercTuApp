@@ -104,6 +104,26 @@ public class ZeroFunctionLessonTest extends BaseMysqlIT {
     }
 
     @Test
+    @DisplayName("a choice's id, which the client sees, follows its place on screen rather than its correctness")
+    public void choiceIdsDoNotRevealTheAnswer() {
+        Set<Integer> correctLastDigits = new HashSet<>();
+
+        for (Step step : task.getSteps()) {
+            List<StepChoice> choices = step.getChoices();
+            for (int i = 1; i < choices.size(); i++) {
+                assertTrue(choices.get(i - 1).getId() < choices.get(i).getId(),
+                        "Step " + step.getId() + " choice ids do not follow the order on screen");
+            }
+            StepChoice correct = step.correctChoice();
+            if (correct != null) {
+                correctLastDigits.add(correct.getId() % 10);
+            }
+        }
+        assertTrue(correctLastDigits.size() > 1,
+                "Every correct choice id ends in " + correctLastDigits + ", which gives the answer away");
+    }
+
+    @Test
     @DisplayName("every selection step names the representation and component it expects")
     public void selectionStepsCanBeGraded() {
         for (Step step : task.getSteps()) {

@@ -38,7 +38,7 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
     // first two steps, the first step's answer (a multiple choice id), and its
     // last step, after which the problem changes to successor.
     private static final int FIRST_STEP = 57;
-    private static final int FIRST_ANSWER = 570;
+    private static final int FIRST_ANSWER = 571;
     private static final int SECOND_STEP = 58;
     private static final int LAST_ZERO_STEP = 63;
 
@@ -122,7 +122,10 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
         RepresentationKind lambda = RepresentationKind.LAMBDA_CALCULUS;
         RepresentationKind mu = RepresentationKind.MU_RECURSIVE;
         int[] steps = {57, 58, 59, 50, 51, 60, 61, 62, 63, 52, 53, 54, 55, 56};
-        int[] answers = {570, 2001, 590, 101, 102, 600, 2002, 620, 630, 245, 243, 246, 262, 263};
+        int[] answers = {571, 2001, 592, 101, 102, 600, 2002, 621, 632, 245, 243, 246, 262, 263};
+        // A wrong choice is a real one that carries feedback; a wrong component
+        // is one the representation never draws.
+        int[] wrongAnswers = {570, 3001, 590, 1101, 1102, 601, 3002, 620, 630, 1245, 1243, 1246, 1262, 1263};
         RepresentationKind[] kinds = {null, mu, null, lambda, lambda, null, mu, null, null,
             lambda, lambda, lambda, lambda, lambda};
         int[] nextSteps = {58, 59, 50, 51, 60, 61, 62, 63, 52, 53, 54, 55, 56, 56};
@@ -161,11 +164,8 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
                         duplicate.getData());
                 assertNull(duplicate.getRevealedAnswerId());
             } else {
-                // A wrong choice is a real one that carries feedback (the
-                // correct choice's id plus one); a wrong component is one the
-                // representation never draws.
                 boolean choice = kinds[i] == null;
-                answer(payload, kinds[i], choice ? answers[i] + 1 : answers[i] + 1000);
+                answer(payload, kinds[i], wrongAnswers[i]);
                 TutorReply wrong = f.request(ServerRequestType.COMPLETED_STEP,
                         current.getSecurityToken(), gson.toJson(payload));
                 assertEquals("Incorrect", wrong.getStatus());

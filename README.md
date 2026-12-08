@@ -67,7 +67,7 @@ mysql -u MercTuTs -p MercTuDB -e \
   "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='MercTuDB';"
 ```
 
-Expect **40** tables. If you get 0, your `mysql` client did not process the
+Expect **41** tables. If you get 0, your `mysql` client did not process the
 `SOURCE` lines; run `sql/01_user.sql`, `sql/02_schema.sql`, and
 `sql/03_seed.sql` by hand instead.
 
