@@ -229,7 +229,7 @@ public class ResetPasswordPanel extends GPanel{
         panel.setSize(300, 400);
         panel.setPreferredSize(new Dimension(300, 400));
 
-        JLabel logo = new JLabel("ShaTu");
+        JLabel logo = new JLabel("MercTu");
         logo.setFont(new Font("Dialog", Font.PLAIN, 20));
         logo.setForeground(new Color(0, 43, 73));
 
@@ -249,7 +249,7 @@ public class ResetPasswordPanel extends GPanel{
         descr.setWrapStyleWord(true);
         descr.setBackground(new Color(241,196,0));
         descr.setFont(new Font("Dialog", Font.PLAIN, 12));
-        descr.append("ShaTu provides individualized tutoring practice focused ");
+        descr.append("MercTu provides individualized tutoring practice focused ");
         descr.append("on understanding the SHA-256 digest algorithm and the");
         descr.append("underlying computer science concepts upon which it is ");
         descr.append("based.\n\n");
@@ -258,7 +258,7 @@ public class ResetPasswordPanel extends GPanel{
         descr.append("\n\n");
         descr.append("Use your university email address as your user id, but ");
         descr.append("DO NOT use your existing university password. Instead,");
-        descr.append("use a different password for the ShaTu tutor.");
+        descr.append("use a different password for the MercTu tutor.");
         panel.addc(descr, 0, 2, 1, 1, 1.0, 1.0,
                 GridBagConstraints.NORTHWEST, GridBagConstraints.BOTH,
                 15, 5, 5, 5);

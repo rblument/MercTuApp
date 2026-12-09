@@ -147,7 +147,7 @@ public class SplashFrame extends JFrame {
      * Create and layout the child components in this Splash JFrame.
      */
     private SplashFrame() {
-        super("ShaTu");
+        super("MercTu");
 
         setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
 
@@ -224,7 +224,7 @@ public class SplashFrame extends JFrame {
 
         } else {
             String msg = "You exceeded the max number of sign in attempts\n" +
-                         "Please contact the ShaTu administrator";
+                         "Please contact the MercTu administrator";
 
             JOptionPane.showMessageDialog(
                     this,
