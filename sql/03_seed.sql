@@ -12,9 +12,9 @@
  */
 
 
--- Seed data for the "See One" unit: the Zero Function overview problem with
--- its Turing machine, lambda expressions, mu-recursive function, hints and
--- knowledge component.
+-- Seed data for the "See One" unit: the Zero Function lesson with its Turing
+-- machine, lambda expressions, mu-recursive function, lesson sections,
+-- questions, hints and knowledge component.
 --
 -- Assumes 02_schema.sql has already run against the selected database.
 
@@ -83,7 +83,7 @@ VALUES
   (
     0,
     'Zero Function Overview',
-    'In this problem, the student acknowledges seeing the various computational models and their components.',
+    'The student learns what the zero function computes and finds it in each of the three computational models.',
     0,
     0,
     1,
@@ -106,57 +106,169 @@ VALUES
     0,
     0,
     'Initial Zero Function Overview',
-    'Displays each of the computational models for the zero function',
+    'Teaches the zero function with a background lesson and has the student find it in each of the three models',
     -1
   );
 
+-- ---------------------------------------------------------------
+-- The zero function lesson.
+--
+-- The steps teach the familiar notation first: what Z does, how Z(x) = 0
+-- is read, how lambda calculus writes the number 0, how the Turing machine
+-- gets to 0, and last how the three relate. Each step brings the lesson
+-- section it relies on into the Background panel (LessonSection below).
+--
+-- \s.\z.z is taught as the number 0, the value Z gives back, rather than as
+-- the zero function itself, which would be \x.\s.\z.z.
+--
+-- Steps 50 and 51 are the original lambda calculus questions, now the
+-- fourth and fifth steps; the rest were added around them. Selection steps
+-- name the component they expect in Data: 2001 is x and 2002 is the 0 in
+-- Z(x) = 0 (MuRecView numbers its components from 2000 in render order),
+-- and 101 is s and 102 is z in \s.\z.z. Multiple choice steps leave Data
+-- NULL and are graded against their StepChoice rows.
+--
+-- The seed stays ASCII, so a backslash stands for lambda in this text, as
+-- it does in the step contexts below.
+-- ---------------------------------------------------------------
+
 INSERT INTO
-  Step (
-    Id,
-    TaskId,
-    SequenceIndex,
-    Title,
-    Description,
-    Prompt,
-    Context,
-    Data,
-    ExercisedComponentId,
-    ViewConfigId,
-    StudentAction,
-    ActionId,
-    TimeoutId
-  )
+  Step (Id, TaskId, SequenceIndex, Title, Description, Prompt, Context, Data,
+        ExercisedComponentId, ViewConfigId, StudentAction, ActionId, TimeoutId)
 VALUES
-  (
-    50,
-    10,
-    0,
-    'Zero Function Outer Parameter',
-    'Identifies the outer parameter of the zero function',
-    'Identify the outer parameter.',
-    'In the Zero Function \\s.\\z.z, select the variable that represents the first parameter.',
-    '{"representation": "LAMBDA_CALCULUS", "correctComponentId": 101}',
-    -1,
-    10,
-    'INFORMATION_MESSAGE',
-    -1,
-    0
-  ),
-  (
-    51,
-    10,
-    1,
-    'Zero Function Inner Parameter',
-    'Identifies the inner parameter of the zero function',
-    'Identify the inner parameter.',
-    'Now select the variable that represents the second parameter in the Zero function.',
-    '{"representation": "LAMBDA_CALCULUS", "correctComponentId": 102}',
-    -1,
-    10,
-    'INFORMATION_MESSAGE',
-    -1,
-    0
-  );
+  (57, 10, 0, 'What the Zero Function Gives Back',
+   'Checks that the student knows the zero function gives 0 for every input',
+   'What is Z(7)?',
+   'Read "The zero function" in the Background panel, then choose the value of Z(7) below.',
+   NULL, -1, 10, 'MULTIPLE_CHOICE', -1, 0),
+  (58, 10, 1, 'The Parameter of Z',
+   'Has the student find the parameter in the mu-recursive definition of the zero function',
+   'Select the parameter of Z.',
+   'Read "Reading Z(x) = 0" in the Background panel. Then select, in the Mu Recursive panel, the name Z uses for its input.',
+   '{"representation": "MU_RECURSIVE", "correctComponentId": 2001}',
+   -1, 10, 'INFORMATION_MESSAGE', -1, 0),
+  (59, 10, 2, 'Why the Input Makes No Difference',
+   'Shows that Z ignores its input because its right-hand side never uses the parameter',
+   'Why does the input make no difference to what Z gives back?',
+   'Compare the two sides of Z(x) = 0 in the Mu Recursive panel, then choose the reason below.',
+   NULL, -1, 10, 'MULTIPLE_CHOICE', -1, 0),
+  (50, 10, 3, 'The Function a Number Applies',
+   'Identifies the function parameter of the lambda calculus number 0',
+   'Select the parameter that is the function a number applies.',
+   'Read "Numbers in lambda calculus" in the Background panel. In the Lambda Calculus panel, select the parameter of \\s.\\z.z that stands for the function to apply.',
+   '{"representation": "LAMBDA_CALCULUS", "correctComponentId": 101}',
+   -1, 10, 'INFORMATION_MESSAGE', -1, 0),
+  (51, 10, 4, 'The Starting Value',
+   'Identifies the starting value parameter of the lambda calculus number 0',
+   'Select the parameter that is the starting value.',
+   'The starting value is the parameter the function is applied to. Select it in the Lambda Calculus panel.',
+   '{"representation": "LAMBDA_CALCULUS", "correctComponentId": 102}',
+   -1, 10, 'INFORMATION_MESSAGE', -1, 0),
+  (60, 10, 5, 'Counting Applications in Zero',
+   'Shows that the number 0 applies its function no times',
+   'How many times does \\s.\\z.z apply s to z?',
+   'The number n applies s to z n times. Look at the body of \\s.\\z.z, after the last dot, and choose how many times s is applied.',
+   NULL, -1, 10, 'MULTIPLE_CHOICE', -1, 0),
+  (61, 10, 6, 'The Same 0 in Two Notations',
+   'Connects the lambda calculus number 0 to the result in the mu-recursive definition',
+   'Select the part of Z(x) = 0 that means the same as \\s.\\z.z.',
+   'Look again at the end of "Numbers in lambda calculus" if you need to. Then select, in the Mu Recursive panel, the part of Z(x) = 0 that stands for the same thing as \\s.\\z.z.',
+   '{"representation": "MU_RECURSIVE", "correctComponentId": 2002}',
+   -1, 10, 'INFORMATION_MESSAGE', -1, 0),
+  (62, 10, 7, 'Zero on the Turing Machine',
+   'Has the student work out what the zero Turing machine leaves on its tape',
+   'What does this Turing machine leave on its tape?',
+   'Read "Zero on a Turing machine" in the Background panel and follow the machine from Q0 until it stops in Q2. Then choose what is left on the tape.',
+   NULL, -1, 10, 'MULTIPLE_CHOICE', -1, 0),
+  (63, 10, 8, 'One Idea, Three Notations',
+   'Checks that the student can relate all three representations of zero',
+   'Z(x) = 0 and the Turing machine both compute the zero function. What is \\s.\\z.z?',
+   'Read "One idea, three notations" in the Background panel, then choose the answer that describes \\s.\\z.z.',
+   NULL, -1, 10, 'MULTIPLE_CHOICE', -1, 0);
+
+-- The lesson builds up in the Background panel: each section first appears
+-- on the step whose SequenceIndex is its FirstStepIndex and stays from then
+-- on. A section never gives away the answer to the step it arrives with.
+INSERT INTO
+  LessonSection (Id, TaskId, SequenceIndex, Title, Text, FirstStepIndex)
+VALUES
+  (100, 10, 0, 'One function, three ways',
+   'The three panels beside this lesson are three different models of computation: a Turing machine at the top, a mu-recursive function below it on the left, and a lambda calculus expression on the right. All three describe computations on the Natural numbers 0, 1, 2, 3 and so on. This problem uses them to look at the simplest function there is: the zero function.',
+   0),
+  (101, 10, 1, 'The zero function',
+   'The zero function gives back 0, whatever Natural number it is given: Z(0) = 0, Z(4) = 0 and Z(100) = 0. It looks too simple to matter, but it is one of the three starting points that every other computable function is built from, along with successor and projection, which come next.',
+   0),
+  (102, 10, 2, 'Reading Z(x) = 0',
+   'The Mu Recursive panel writes the zero function as Z(x) = 0. The left-hand side gives the function its name and, in parentheses, its parameter: the name that stands for whatever input the function is given. The right-hand side says what the function gives back.',
+   1),
+  (103, 10, 3, 'Numbers in lambda calculus',
+   'Lambda calculus has no numbers built in. It writes each Natural number n as a function of two parameters, the first a function to apply and the second a starting value, whose body applies the first parameter to the second n times. For example, 1 is \\s.\\z.s z and 2 is \\s.\\z.s (s z). The Lambda Calculus panel shows how 0 is written: \\s.\\z.z. (Here a backslash stands for the Greek letter lambda, which the panel draws in its place.)\n\n\\s.\\z.z is not the zero function: it is not given a Natural number and does not give one back. It is the number 0 itself, the value that Z gives back.',
+   3),
+  (104, 10, 4, 'Zero on a Turing machine',
+   'A Turing machine computes by reading and writing symbols on a tape, one cell at a time, as it moves between states. This machine is given its input in unary: the number n is a row of n 1s. Starting in state Q0, it moves right across the input, writing a blank over each 1 it reads. At the first blank after the input it writes a 0 and moves to state Q1, and from there it enters Q2, its accepting state, and stops.',
+   7),
+  (105, 10, 5, 'One idea, three notations',
+   'Z(x) = 0 and the Turing machine look nothing alike, but they compute the same function: whatever Natural number they are given, the result is 0. Recognizing one computation across different notations is what this tutor is for. The next problems do the same for the other two starting points: successor, which adds one, and projection, which picks out one of the values it is given.',
+   8);
+
+-- SequenceIndex sets the order on screen, which is varied so the correct
+-- answer is not always in the same place. Choice ids are sent to the client,
+-- so they follow that order (the step id times ten plus the SequenceIndex)
+-- and say nothing about which choice is correct. Every wrong choice says why
+-- it is wrong.
+INSERT INTO
+  StepChoice (Id, StepId, SequenceIndex, Text, IsCorrect, Feedback)
+VALUES
+  (570, 57, 0, '7', 0,
+   '7 is the input. The zero function gives back the same result, 0, whatever its input is.'),
+  (571, 57, 1, '0', 1, NULL),
+  (572, 57, 2, '8', 0,
+   '8 is the Natural number after 7, which is what the successor function gives. The zero function always gives back 0.'),
+
+  (590, 59, 0, 'x is always 0, so the 0 on the right-hand side is really x.', 0,
+   'x can be any Natural number: in Z(7), x is 7. Look at where x appears in the definition.'),
+  (591, 59, 1, 'Z only accepts 0 as its input, so there is only one input it is ever given.', 0,
+   'Z accepts any Natural number, as Z(4) and Z(100) show. Look at the right-hand side of Z(x) = 0.'),
+  (592, 59, 2, 'The parameter x does not appear on the right-hand side, so the result never uses it.', 1, NULL),
+
+  (600, 60, 0, 'None. The body is just z.', 1, NULL),
+  (601, 60, 1, 'Once.', 0,
+   'Applying s once to z is written s z, which is the number 1. The body here is just z.'),
+  (602, 60, 2, 'Twice, once for each lambda.', 0,
+   'Each lambda introduces a parameter; it does not apply anything. Count the uses of s in the body instead.'),
+
+  (620, 62, 0, 'The input, unchanged.', 0,
+   'In Q0 the machine writes a blank over each 1 it reads, so the input does not survive.'),
+  (621, 62, 1, 'A single 0, whatever the input was.', 1, NULL),
+  (622, 62, 2, 'The input with one more 1 added.', 0,
+   'Adding one more 1 would compute the successor function. This machine writes blanks over the 1s instead.'),
+
+  (630, 63, 0, 'A third way of writing the zero function, with s as its input.', 0,
+   's is not an input number: it is the function a number applies. \\s.\\z.z is a number, the 0 that the zero function gives back.'),
+  (631, 63, 1, 'The successor function, written in lambda calculus.', 0,
+   'Successor would apply s one more time. \\s.\\z.z applies it no times, which makes it the number 0.'),
+  (632, 63, 2, 'The number 0 that they both give back, written in lambda calculus.', 1, NULL);
+
+-- Hints for the new steps. The hints for steps 50 and 51 are further down,
+-- with the lambda calculus data. The second hint on each step gives the
+-- answer away.
+INSERT INTO
+  Hint (Id, StepId, Text, SequenceIndex)
+VALUES
+  (30, 57, 'Look at the examples in "The zero function": Z(0), Z(4) and Z(100).', 0),
+  (31, 57, 'The zero function gives back 0 for every input, so Z(7) = 0.', 1),
+  (32, 58, 'The parameter is written in the parentheses on the left-hand side.', 0),
+  (33, 58, 'The parameter is x. Click the x inside Z( ).', 1),
+  (34, 59, 'The right-hand side is what Z gives back. Which names appear in it?', 0),
+  (35, 59, 'The right-hand side is just 0. x is not in it, so the input is never used.', 1),
+  (36, 60, 'Find every place s appears after the last dot.', 0),
+  (37, 60, 's never appears in the body, so it is applied no times at all.', 1),
+  (38, 61, '\\s.\\z.z applies s no times. Which Natural number is that?', 0),
+  (39, 61, '\\s.\\z.z is the number 0. Click the 0 on the right-hand side of Z(x) = 0.', 1),
+  (40, 62, 'What does the machine write over each 1 it reads in Q0?', 0),
+  (41, 62, 'Every 1 is replaced by a blank, and then a single 0 is written. Only the 0 is left.', 1),
+  (42, 63, 'Look again at the end of "Numbers in lambda calculus".', 0),
+  (43, 63, '\\s.\\z.z is the number 0, which is what Z and the machine both give back.', 1);
 
 INSERT INTO
   ViewConfiguration (
@@ -394,25 +506,25 @@ VALUES
   (
     10,
     50,
-    'Look at the equation \\s.\\z.z. The outer parameter is the first variable declared after the first lambda.',
+    'A number takes the function to apply as its first parameter. Look at the variable right after the first lambda.',
     0
   ),
   (
     11,
     50,
-    'The outer parameter is the letter s. Click the s!',
+    'The function parameter is s. Click the s!',
     1
   ),
   (
     12,
     51,
-    'The inner parameter is the second variable declared, right before the body.',
+    'The starting value is the second parameter: the variable right after the second lambda.',
     0
   ),
   (
     13,
     51,
-    'The inner parameter is the letter z. Click the z!',
+    'The starting value is z. Click the z!',
     1
   );
 
