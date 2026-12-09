@@ -43,7 +43,6 @@ class NewAccountPanelTest {
     @Test void validationRowKeepsBothButtonsInPlaceWhenTheMessageClears() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             NewAccountPanel panel = new NewAccountPanel(() -> { });
-            panel.setSize(861, 613);
             JButton back = button(panel, "Back");
             JButton create = button(panel, "Create Account");
             Container form = back.getParent();
@@ -55,7 +54,8 @@ class NewAccountPanelTest {
                 }
             }
             assertNotNull(validation);
-            panel.doLayout();
+            // Give the form enough space for the platform's Swing font metrics.
+            form.setSize(form.getPreferredSize());
             form.doLayout();
             Rectangle backBounds = back.getBounds();
             Rectangle createBounds = create.getBounds();
@@ -65,7 +65,6 @@ class NewAccountPanelTest {
             assertTrue(validation.getY() + validation.getHeight() <= createBounds.y);
 
             validation.setText("");
-            panel.doLayout();
             form.doLayout();
 
             assertEquals(backBounds, back.getBounds());
