@@ -44,6 +44,21 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
     private final Gson gson = SignInAction.createSessionGson();
     private final SessionDAO sessions = new SessionDAO();
 
+    // The unit starts with the zero function lesson, task 10. These are its
+    // first two steps, the first step's answer (a multiple choice id), and its
+    // last step, after which the problem changes to successor.
+    private static final int FIRST_STEP = 57;
+    private static final int FIRST_ANSWER = 571;
+    private static final int SECOND_STEP = 58;
+    private static final int LAST_ZERO_STEP = 63;
+
+    // The attempt and hint limit tests work on a selection step answered in
+    // lambda calculus: step 50, whose answer is component 101 and which is
+    // followed by step 51. The lesson reaches it after three earlier steps.
+    private static final int LAMBDA_STEP = 50;
+    private static final int LAMBDA_ANSWER = 101;
+    private static final int NEXT_LAMBDA_STEP = 51;
+
     private final class Fixture {
         private final String user = "logout_it_" + UUID.randomUUID() + "@example.invalid";
         private final String password = UUID.randomUUID().toString();
@@ -90,7 +105,8 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
         }
 
         private void assertRejected(String token) {
-            assertEquals(":ERR", request(ServerRequestType.REQUEST_HINT, token, "{\"stepId\":50,\"hintIndex\":0}").getStatus());
+            assertEquals(":ERR", request(ServerRequestType.REQUEST_HINT, token,
+                    "{\"stepId\":" + FIRST_STEP + ",\"hintIndex\":0}").getStatus());
         }
     }
 
@@ -103,7 +119,7 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
         TutoringSession secondSession = second.login();
         assertEquals("Hint", stepRequest(second, secondSession, ServerRequestType.REQUEST_HINT, null).getStatus());
         assertEquals("Hint", stepRequest(second, secondSession, ServerRequestType.REQUEST_HINT, null).getStatus());
-        TutorReply advanced = stepRequest(second, secondSession, ServerRequestType.COMPLETED_STEP, 101);
+        TutorReply advanced = stepRequest(second, secondSession, ServerRequestType.COMPLETED_STEP, FIRST_ANSWER);
         assertEquals("Success", advanced.getStatus());
         secondSession = gson.fromJson(advanced.getData(), TutoringSession.class);
         assertEquals("Hint", stepRequest(second, secondSession, ServerRequestType.REQUEST_HINT, null).getStatus());
@@ -137,15 +153,16 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
                     sql.execute(new String(migration.readAllBytes(), StandardCharsets.UTF_8));
                     assertTrue(before.equals(migrationRows(sql, progress)),
                             "Migration must preserve session rows, task pointers, and all existing step fields");
-                    assertEquals(List.of(List.of(50, 0, 1, 0), List.of(50, 1, 2, 0), List.of(51, 0, 1, 0)),
+                    assertEquals(List.of(List.of(FIRST_STEP, 0, 1, 0), List.of(FIRST_STEP, 1, 2, 0),
+                            List.of(SECOND_STEP, 0, 1, 0)),
                             migrationRows(sql, """
                                     SELECT StepId, CAST(IsCompleted AS SIGNED), CurrentHintIndex, IncorrectAttempts
                                     FROM PendingStep ORDER BY SessionId, Id
                                     """).stream().map(row -> row.stream().map(value -> ((Number) value).intValue()).toList())
                                     .toList());
 
-                    assertMigratedSession(firstSession, first.login(), 50);
-                    assertMigratedSession(secondSession, second.login(), 51);
+                    assertMigratedSession(firstSession, first.login(), FIRST_STEP);
+                    assertMigratedSession(secondSession, second.login(), SECOND_STEP);
                 } finally {
                     sql.execute("RENAME TABLE PendingStep TO PendingStep_migration_legacy, "
                             + "PendingStep_migration_backup TO PendingStep");
@@ -186,25 +203,25 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
 
     @Test public void malformedSubmissionsLeavePersistedAttemptsUnchanged() throws Exception {
         Fixture f = new Fixture();
-        TutoringSession current = f.login();
+        TutoringSession current = loginAtLambdaStep(f);
         PendingStep step = current.currentTask().currentStep();
-        String occurrence = "\"stepId\":50,\"pendingStepId\":" + step.getId();
+        String occurrence = "\"stepId\":" + LAMBDA_STEP + ",\"pendingStepId\":" + step.getId();
         for (String data : List.of("{", "null", "{" + occurrence + "}",
                 "{" + occurrence + ",\"representation\":\"LAMBDA_CALCULUS\"}",
                 "{" + occurrence + ",\"selectedComponentId\":999}")) {
             assertEquals(":ERR", f.request(ServerRequestType.COMPLETED_STEP, current.getSecurityToken(), data).getStatus());
         }
         TutoringSession saved = sessions.retrieve(f.user);
-        assertPosition(saved, 50, 10);
+        assertPosition(saved, LAMBDA_STEP, 10);
         assertEquals(0, saved.currentTask().currentStep().getIncorrectAttempts());
         assertFalse(saved.currentTask().currentStep().isCompleted());
     }
 
     @Test public void malformedStoredGradingDataReturnsGenericErrorWithoutSpendingAnAttempt() throws Exception {
         Fixture f = new Fixture();
-        TutoringSession current = f.login();
+        TutoringSession current = loginAtLambdaStep(f);
         PendingStep step = current.currentTask().currentStep();
-        StudentPayload payload = new StudentPayload(50);
+        StudentPayload payload = new StudentPayload(LAMBDA_STEP);
         payload.setPendingStepId(step.getId());
         payload.setRepresentation(RepresentationKind.LAMBDA_CALCULUS);
         payload.setSelectedComponentId(999);
@@ -237,16 +254,16 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
     @Test public void signInRestoresProgressAfterTheSuccessfulSubmitReplyIsDiscarded() throws Exception {
         Fixture f = new Fixture();
         TutoringSession displayed = f.login();
-        assertPosition(displayed, 50, 10);
+        assertPosition(displayed, FIRST_STEP, 10);
         String token = displayed.getSecurityToken();
         // Confirm the server committed, then discard its reply instead of applying it to the client model.
-        assertEquals("Success", stepRequest(f, displayed, ServerRequestType.COMPLETED_STEP, 101).getStatus());
-        assertPosition(displayed, 50, 10);
+        assertEquals("Success", stepRequest(f, displayed, ServerRequestType.COMPLETED_STEP, FIRST_ANSWER).getStatus());
+        assertPosition(displayed, FIRST_STEP, 10);
         assertEquals("LoggedOut", f.request(ServerRequestType.LOGOUT, token, "").getStatus());
 
         TutoringSession restored = f.login();
         assertEquals(displayed.getId(), restored.getId());
-        assertPosition(restored, 51, 10);
+        assertPosition(restored, SECOND_STEP, 10);
         assertNotEquals(token, restored.getSecurityToken());
     }
 
@@ -263,14 +280,31 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
         TutoringSession current = f.login();
         int sessionId = current.getId();
         long startDate = current.getStartDate().getTimeInMillis();
-        int[] steps = {50, 51, 52, 53, 54, 55, 56};
-        int[] answers = {101, 102, 245, 243, 246, 262, 263};
-        int[] nextSteps = {51, 52, 53, 54, 55, 56, 56};
-        int[] tasks = {10, 11, 11, 11, 12, 12, 12};
-        int[] problems = {0, 1, 1, 1, 2, 2, 2};
+        // The zero function lesson mixes multiple choice steps, answered with
+        // a choice id, and selection steps, answered with a component of one
+        // representation. A null representation marks a multiple choice step.
+        RepresentationKind lambda = RepresentationKind.LAMBDA_CALCULUS;
+        RepresentationKind mu = RepresentationKind.MU_RECURSIVE;
+        int[] steps = {57, 58, 59, 50, 51, 60, 61, 62, 63, 52, 53, 54, 55, 56};
+        int[] answers = {571, 2001, 592, 101, 102, 600, 2002, 621, 632, 245, 243, 246, 262, 263};
+        // A wrong choice is a real one that carries feedback; a wrong component
+        // is one the representation never draws.
+        int[] wrongAnswers = {570, 3001, 590, 1101, 1102, 601, 3002, 620, 630, 1245, 1243, 1246, 1262, 1263};
+        RepresentationKind[] kinds = {null, mu, null, lambda, lambda, null, mu, null, null,
+            lambda, lambda, lambda, lambda, lambda};
+        int[] nextSteps = {58, 59, 50, 51, 60, 61, 62, 63, 52, 53, 54, 55, 56, 56};
+        int[] tasks = {10, 10, 10, 10, 10, 10, 10, 10, 11, 11, 11, 12, 12, 12};
+        int[] problems = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 2, 2, 2};
         List<List<Object>> before = assessment(f.user);
         assertFalse(before.isEmpty(), "Fixture must have an assessment to protect");
         String[] statuses = {
+            "Success",
+            "Success",
+            "Success",
+            "Success",
+            "Success",
+            "Success",
+            "Success",
             "Success",
             "ProblemComplete",
             "Success",
@@ -294,12 +328,17 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
                         duplicate.getData());
                 assertNull(duplicate.getRevealedAnswerId());
             } else {
-                payload.setRepresentation(RepresentationKind.LAMBDA_CALCULUS);
-                payload.setSelectedComponentId(answers[i] + 1000);
-                assertEquals("Incorrect", f.request(ServerRequestType.COMPLETED_STEP,
-                        current.getSecurityToken(), gson.toJson(payload)).getStatus());
+                boolean choice = kinds[i] == null;
+                answer(payload, kinds[i], wrongAnswers[i]);
+                TutorReply wrong = f.request(ServerRequestType.COMPLETED_STEP,
+                        current.getSecurityToken(), gson.toJson(payload));
+                assertEquals("Incorrect", wrong.getStatus());
+                if (choice) {
+                    assertFalse(wrong.getData().startsWith("Not quite"),
+                            "A wrong choice on step " + steps[i] + " should get its own feedback");
+                }
                 assertPosition(sessions.retrieve(f.user), steps[i], current.currentTask().getTask().getId());
-                payload.setSelectedComponentId(answers[i]);
+                answer(payload, kinds[i], answers[i]);
                 reply = f.request(ServerRequestType.COMPLETED_STEP, current.getSecurityToken(), gson.toJson(payload));
                 assertNull(reply.getRevealedAnswerId());
             }
@@ -330,19 +369,57 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
             try (ResultSet result = statement.executeQuery()) {
                 while (result.next()) completed.add(result.getInt(1));
             }
-            assertEquals(List.of(50, 51, 52, 53, 54, 55, 56), completed);
+            assertEquals(List.of(50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63), completed);
         }
+    }
+
+    /**
+     * Fill in an answer: a choice id when there is no representation (a
+     * multiple choice step), otherwise a component of that representation.
+     */
+    private static void answer(StudentPayload payload, RepresentationKind representation, int id) {
+        if (representation == null) {
+            payload.setSelectedChoiceId(id);
+        } else {
+            payload.setRepresentation(representation);
+            payload.setSelectedComponentId(id);
+        }
+    }
+
+    /** Press Show Answer until the saved session reaches the given step. */
+    private void revealUntil(Fixture f, String token, int stepId) throws Exception {
+        TutoringSession current = sessions.retrieve(f.user);
+        while (current.currentTask().currentStep().getStep().getId() != stepId) {
+            assertEquals("Success", f.request(ServerRequestType.MODEL_REQUEST, token, revealData(current)).getStatus());
+            current = sessions.retrieve(f.user);
+        }
+    }
+
+    private TutoringSession loginAtLambdaStep(Fixture f) throws Exception {
+        return loginAtLambdaStep(f, new MercTutor());
+    }
+
+    /**
+     * Sign in, pass the lesson's earlier steps with Show Answer, and sign in
+     * again on step 50, so the session carries the allowances the given
+     * tutor computes for that step.
+     */
+    private TutoringSession loginAtLambdaStep(Fixture f, MercTutor tutor) throws Exception {
+        revealUntil(f, f.login(tutor).getSecurityToken(), LAMBDA_STEP);
+        TutoringSession current = f.login(tutor);
+        assertPosition(current, LAMBDA_STEP, 10);
+        return current;
     }
 
     @Test public void allowancesPersistAndFreshOccurrencesStartAtZero() throws Exception {
         Fixture f = new Fixture();
-        TutoringSession current = f.login();
+        TutoringSession current = loginAtLambdaStep(f);
         assertEquals(3, current.currentTask().currentStep().getAttemptsRemaining());
         assertEquals(2, current.currentTask().currentStep().getHintsRemaining());
         String firstToken = current.getSecurityToken();
         TutorReply firstHint = stepRequest(f, current, ServerRequestType.REQUEST_HINT, null);
         assertEquals("Hint", firstHint.getStatus());
-        assertTrue(firstHint.getData().contains("first variable"));
+        assertTrue(firstHint.getData().contains("right after the first lambda"));
         assertEquals(1, firstHint.getRemainingAllowance());
         assertEquals("Incorrect", stepRequest(f, current, ServerRequestType.COMPLETED_STEP, 999).getStatus());
 
@@ -357,16 +434,16 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
 
         TutorReply secondHint = stepRequest(f, current, ServerRequestType.REQUEST_HINT, null);
         assertEquals("Hint", secondHint.getStatus());
-        assertTrue(secondHint.getData().contains("letter s"));
+        assertTrue(secondHint.getData().contains("Click the s"));
         assertEquals(0, secondHint.getRemainingAllowance());
         assertEquals("NoneLeft", stepRequest(f, current, ServerRequestType.REQUEST_HINT, null).getStatus());
 
-        TutorReply correct = stepRequest(f, current, ServerRequestType.COMPLETED_STEP, 101);
+        TutorReply correct = stepRequest(f, current, ServerRequestType.COMPLETED_STEP, LAMBDA_ANSWER);
         assertEquals("Success", correct.getStatus());
         assertEquals(":ERR", stepRequest(f, current, ServerRequestType.REQUEST_HINT, null).getStatus());
         assertEquals(":ERR", stepRequest(f, current, ServerRequestType.COMPLETED_STEP, 999).getStatus());
         TutoringSession saved = sessions.retrieve(f.user);
-        assertPosition(saved, 51, 10);
+        assertPosition(saved, NEXT_LAMBDA_STEP, 10);
         assertEquals(0, saved.currentTask().currentStep().getIncorrectAttempts());
         assertEquals(0, saved.currentTask().currentStep().getCurrentHintIndex());
         try (Connection conn = DriverManager.getConnection(MySqlDAO.getURL());
@@ -383,7 +460,7 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
 
     @Test public void concurrentRequestsCannotExceedEitherAllowance() throws Exception {
         Fixture f = new Fixture();
-        TutoringSession current = f.login();
+        TutoringSession current = loginAtLambdaStep(f);
         for (int i = 0; i < 2; i++) {
             assertEquals("Incorrect", stepRequest(f, current, ServerRequestType.COMPLETED_STEP, 999).getStatus());
         }
@@ -400,14 +477,15 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
             statuses.sort(String::compareTo);
             assertEquals(List.of("Hint", "NoneLeft"), statuses);
         }
-        assertEquals("AttemptsExceeded", stepRequest(f, current, ServerRequestType.COMPLETED_STEP, 101).getStatus());
+        assertEquals("AttemptsExceeded",
+                stepRequest(f, current, ServerRequestType.COMPLETED_STEP, LAMBDA_ANSWER).getStatus());
         PendingStep stale = current.currentTask().currentStep();
         stale.setIsCompleted(true);
         assertTrue(current.currentTask().advanceStep());
         assertEquals(SessionSvc.SubmissionSave.EXHAUSTED,
                 sessions.saveProgress(current, stale, current.getSecurityToken(), false, 3));
         TutoringSession saved = sessions.retrieve(f.user);
-        assertPosition(saved, 50, 10);
+        assertPosition(saved, LAMBDA_STEP, 10);
         assertEquals(3, saved.currentTask().currentStep().getIncorrectAttempts());
         assertEquals(2, saved.currentTask().currentStep().getCurrentHintIndex());
         assertFalse(saved.currentTask().currentStep().isCompleted());
@@ -424,8 +502,8 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
         payload.setPendingStepId(step.getId());
         payload.setHintIndex(999); // The server must ignore the client index.
         if (answer != null) {
-            payload.setRepresentation(RepresentationKind.LAMBDA_CALCULUS);
-            payload.setSelectedComponentId(answer);
+            // A choice id on a multiple choice step, otherwise a lambda calculus component.
+            answer(payload, step.getStep().isMultipleChoice() ? null : RepresentationKind.LAMBDA_CALCULUS, answer);
         }
         return f.request(tutor, type, session.getSecurityToken(), gson.toJson(payload));
     }
@@ -440,7 +518,7 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
 
     private void raceFinalAttempt(boolean correctFirst) throws Exception {
         Fixture f = new Fixture();
-        TutoringSession current = f.login();
+        TutoringSession current = loginAtLambdaStep(f);
         assertEquals("Incorrect", stepRequest(f, current, ServerRequestType.COMPLETED_STEP, 999).getStatus());
         assertEquals("Incorrect", stepRequest(f, current, ServerRequestType.COMPLETED_STEP, 999).getStatus());
 
@@ -479,14 +557,15 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
         MercTutor correctTutor = constructor.newInstance(orderedWrites, null, null);
         MercTutor incorrectTutor = constructor.newInstance(orderedWrites, null, null);
         try (var requests = Executors.newFixedThreadPool(2)) {
-            var correct = requests.submit(() -> stepRequest(correctTutor, f, current, ServerRequestType.COMPLETED_STEP, 101));
+            var correct = requests.submit(() -> stepRequest(correctTutor, f, current,
+                    ServerRequestType.COMPLETED_STEP, LAMBDA_ANSWER));
             var wrong = requests.submit(() -> stepRequest(incorrectTutor, f, current, ServerRequestType.COMPLETED_STEP, 999));
             assertEquals(correctFirst ? "Success" : "AttemptsExceeded", correct.get(15, TimeUnit.SECONDS).getStatus());
             assertEquals(correctFirst ? ":ERR" : "AttemptsExceeded", wrong.get(15, TimeUnit.SECONDS).getStatus());
         }
 
         TutoringSession saved = sessions.retrieve(f.user);
-        assertPosition(saved, correctFirst ? 51 : 50, 10);
+        assertPosition(saved, correctFirst ? NEXT_LAMBDA_STEP : LAMBDA_STEP, 10);
         assertEquals(correctFirst ? 0 : 3, saved.currentTask().currentStep().getIncorrectAttempts());
         try (Connection conn = DriverManager.getConnection(MySqlDAO.getURL());
                 PreparedStatement stmt = conn.prepareStatement("SELECT IncorrectAttempts, IsCompleted FROM PendingStep WHERE Id = ?")) {
@@ -513,7 +592,7 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
                 SessionSvc.class, AccountSvc.class, StudentModelSvc.class, int.class, int.class);
         constructor.setAccessible(true);
         MercTutor tutor = constructor.newInstance(null, null, null, attemptLimit, 2);
-        TutoringSession current = f.login(tutor);
+        TutoringSession current = loginAtLambdaStep(f, tutor);
         List<List<Object>> before = assessment(f.user);
         assertFalse(before.isEmpty());
         for (int attempt = 1; attempt <= attemptLimit; attempt++) {
@@ -523,21 +602,21 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
             assertEquals(attemptLimit - attempt, wrong.getRemainingAllowance());
         }
         assertEquals("AttemptsExceeded",
-                stepRequest(tutor, f, current, ServerRequestType.COMPLETED_STEP, 101).getStatus());
+                stepRequest(tutor, f, current, ServerRequestType.COMPLETED_STEP, LAMBDA_ANSWER).getStatus());
         TutoringSession exhausted = sessions.retrieve(f.user);
-        assertPosition(exhausted, 50, 10);
+        assertPosition(exhausted, LAMBDA_STEP, 10);
         assertFalse(exhausted.currentTask().currentStep().isCompleted());
         assertEquals(attemptLimit, exhausted.currentTask().currentStep().getIncorrectAttempts());
 
         TutorReply revealed = stepRequest(tutor, f, current, ServerRequestType.MODEL_REQUEST, null);
         assertEquals("Success", revealed.getStatus());
-        assertEquals(101, revealed.getRevealedAnswerId());
+        assertEquals(LAMBDA_ANSWER, revealed.getRevealedAnswerId());
         TutoringSession returned = gson.fromJson(revealed.getData(), TutoringSession.class);
         String token = current.getSecurityToken();
         assertEquals("LoggedOut", f.request(ServerRequestType.LOGOUT, token, "").getStatus());
         TutoringSession restored = f.login(tutor);
         for (TutoringSession resumed : List.of(returned, restored)) {
-            assertPosition(resumed, 51, 10);
+            assertPosition(resumed, NEXT_LAMBDA_STEP, 10);
             PendingStep step = resumed.currentTask().currentStep();
             assertEquals(0, step.getIncorrectAttempts());
             assertEquals(0, step.getCurrentHintIndex());
@@ -557,20 +636,21 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
         }
         String token = current.getSecurityToken();
         int occurrence = current.currentTask().currentStep().getId();
-        for (String data : new String[] {"null", "[]", "{\"stepId\":50}", gson.toJson(new StudentPayload(51))}) {
+        for (String data : new String[] {"null", "[]", "{\"stepId\":" + FIRST_STEP + "}",
+                gson.toJson(new StudentPayload(SECOND_STEP))}) {
             assertEquals(":ERR", f.request(ServerRequestType.MODEL_REQUEST, token, data).getStatus());
         }
-        StudentPayload wrongOccurrence = new StudentPayload(50);
+        StudentPayload wrongOccurrence = new StudentPayload(FIRST_STEP);
         wrongOccurrence.setPendingStepId(occurrence + 1);
         assertEquals(":ERR", f.request(ServerRequestType.MODEL_REQUEST, token, gson.toJson(wrongOccurrence)).getStatus());
-        StudentPayload wrongStep = new StudentPayload(51);
+        StudentPayload wrongStep = new StudentPayload(SECOND_STEP);
         wrongStep.setPendingStepId(occurrence);
         assertEquals(":ERR", f.request(ServerRequestType.MODEL_REQUEST, token, gson.toJson(wrongStep)).getStatus());
 
         assertEquals("LoggedOut", f.request(ServerRequestType.LOGOUT, token, "").getStatus());
         assertEquals(":ERR", f.request(ServerRequestType.MODEL_REQUEST, token, reveal).getStatus());
         TutoringSession saved = sessions.retrieve(f.user);
-        assertPosition(saved, 50, 10);
+        assertPosition(saved, FIRST_STEP, 10);
         assertEquals(occurrence, saved.currentTask().currentStep().getId());
         assertFalse(saved.currentTask().currentStep().isCompleted());
     }
@@ -587,7 +667,7 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
         assertTrue(sessions.revokeSecurityToken(f.user, rotated));
         assertEquals(SessionSvc.SubmissionSave.STALE, sessions.saveProgress(stale, finished, rotated, false, null));
         TutoringSession saved = sessions.retrieve(f.user);
-        assertPosition(saved, 50, 10);
+        assertPosition(saved, FIRST_STEP, 10);
         assertFalse(saved.currentTask().currentStep().isCompleted());
         f.assertStoredToken("");
     }
@@ -602,7 +682,7 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
         finished.setIsCompleted(true);
         assertTrue(stale.currentTask().advanceStep());
         assertEquals(SessionSvc.SubmissionSave.STALE, sessions.saveProgress(stale, finished, token, false, null));
-        assertPosition(sessions.retrieve(f.user), 51, 10);
+        assertPosition(sessions.retrieve(f.user), SECOND_STEP, 10);
         try (Connection conn = DriverManager.getConnection(MySqlDAO.getURL());
                 PreparedStatement stmt = conn.prepareStatement("SELECT COUNT(*) FROM PendingStep WHERE SessionId = ?")) {
             stmt.setInt(1, stale.getId());
@@ -626,7 +706,9 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
         Fixture f = new Fixture();
         TutoringSession initial = f.login();
         String token = initial.getSecurityToken();
-        assertEquals("Success", f.request(ServerRequestType.MODEL_REQUEST, token, revealData(initial)).getStatus());
+        // Work through the zero function lesson to its last step, where the
+        // next answer moves the session to the successor problem.
+        revealUntil(f, token, LAST_ZERO_STEP);
         TutoringSession failed = sessions.retrieve(f.user);
         String retry = revealData(failed);
         PendingStep finished = failed.currentTask().currentStep();
@@ -640,7 +722,7 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
 
         TutoringSession saved = sessions.retrieve(f.user);
         assertEquals(0, saved.getProblem().getId());
-        assertPosition(saved, 51, 10);
+        assertPosition(saved, LAST_ZERO_STEP, 10);
         assertFalse(saved.currentTask().currentStep().isCompleted());
         assertEquals("ProblemComplete", f.request(ServerRequestType.MODEL_REQUEST, token, retry).getStatus());
         assertPosition(sessions.retrieve(f.user), 52, 11);
@@ -687,7 +769,7 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
         Fixture f = new Fixture();
         TutoringSession currentSession = f.login();
         String original = currentSession.getSecurityToken();
-        StudentPayload payload = new StudentPayload(50);
+        StudentPayload payload = new StudentPayload(FIRST_STEP);
         payload.setPendingStepId(currentSession.currentTask().currentStep().getId());
         String hint = gson.toJson(payload);
         assertEquals("Hint", f.request(ServerRequestType.REQUEST_HINT, original, hint).getStatus());
@@ -728,7 +810,7 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
             assertTrue(stale.currentTask().advanceStep());
             sessions.updateCurrentStep(stale);
             f.assertStoredToken(expected);
-            assertPosition(sessions.retrieve(f.user), 51, 10);
+            assertPosition(sessions.retrieve(f.user), SECOND_STEP, 10);
             Problem next = new ProblemDAO().retrieve(1);
             Task task = next.findTaskBySequence(0);
             PendingTask pending = new PendingTask(task);
@@ -768,7 +850,7 @@ public class LogoutResumeIntegrationTest extends BaseMysqlIT {
         assertEquals("Authenticated", login.getStatus());
         TutoringSession restored = gson.fromJson(login.getData(), TutoringSession.class);
         assertEquals(original.getId(), restored.getId());
-        assertPosition(restored, 50, 10);
+        assertPosition(restored, FIRST_STEP, 10);
         Account saved = new AccountDAO().retrieve(f.user);
         assertEquals(0, saved.getSecurityQuestion());
         assertTrue(f.answer.equals(saved.getSecurityAnswer()), "Recovery must preserve the existing answer");
