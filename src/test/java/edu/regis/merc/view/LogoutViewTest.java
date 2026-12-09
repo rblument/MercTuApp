@@ -130,6 +130,46 @@ class LogoutViewTest {
         assertEquals(2, logouts.get());
     }
 
+    @Test void multipleChoiceSubmitSendsTheChoiceAndItsStepOccurrence() throws Exception {
+        AtomicReference<edu.regis.merc.svc.StudentPayload> sent = new AtomicReference<>();
+        TutoringSessionView view = view(request -> {
+            assertEquals(ServerRequestType.COMPLETED_STEP, request.getRequestType());
+            sent.set(new com.google.gson.Gson().fromJson(request.getData(), edu.regis.merc.svc.StudentPayload.class));
+            return TutorReply.connectionFailure(); // Ends the submit without a dialog.
+        });
+        TutoringSession session = sessionAt(57, "current-token");
+        edu.regis.merc.model.Step question = session.currentTask().currentStep().getStep();
+        question.setStudentAction(edu.regis.merc.model.StudentActionKind.MULTIPLE_CHOICE);
+        for (int id : new int[] {570, 571}) {
+            edu.regis.merc.model.StepChoice choice = new edu.regis.merc.model.StepChoice(id);
+            choice.setText("Choice " + id);
+            question.addChoice(choice);
+        }
+        SwingUtilities.invokeAndWait(() -> {
+            view.setModel(session);
+            choiceView(view).select(571);
+            button(view, "Submit").doClick(0);
+        });
+
+        assertNotNull(sent.get(), "The answer was not submitted");
+        assertEquals(57, sent.get().getStepId());
+        assertEquals(557, sent.get().getPendingStepId(), "The server rejects a submit without its step occurrence");
+        assertEquals(571, sent.get().getSelectedChoiceId());
+        assertNull(sent.get().getRepresentation());
+        assertNull(sent.get().getSelectedComponentId());
+    }
+
+    private MultipleChoiceView choiceView(java.awt.Container container) {
+        for (java.awt.Component child : container.getComponents()) {
+            if (child instanceof MultipleChoiceView found) return found;
+            if (child instanceof java.awt.Container nested) {
+                MultipleChoiceView found = choiceView(nested);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
     private void assertRecoveryState(TutoringSessionView view) {
         for (String label : new String[] {"Submit", "Hint", "Show Answer"}) {
             assertFalse(button(view, label).isEnabled(), label);
@@ -142,6 +182,7 @@ class LogoutViewTest {
 
     private JTextArea instructions(java.awt.Container container) {
         for (java.awt.Component child : container.getComponents()) {
+            if (child instanceof InstructionPanel) continue; // The lesson column's text areas aren't the instructions.
             if (child instanceof JTextArea area) return area;
             if (child instanceof java.awt.Container nested) {
                 JTextArea area = instructions(nested);

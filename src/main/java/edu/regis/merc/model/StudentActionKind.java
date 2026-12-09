@@ -32,7 +32,13 @@ public enum StudentActionKind {
      * The student is being asked to perform some operation(s) on the
      * computational models currently displayed in the GUI.
      */
-    MODEL_REQUEST("Model Request");
+    MODEL_REQUEST("Model Request"),
+
+    /**
+     * The student is being asked to pick one of the step's choices. See
+     * StepChoice.
+     */
+    MULTIPLE_CHOICE("Multiple Choice");
 
     /**
      * A GUI displayable string identifying this student action.

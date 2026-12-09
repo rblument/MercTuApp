@@ -111,4 +111,18 @@ public class StudentPayload {
     public void setHintIndex(int hintIndex) {
         this.hintIndex = hintIndex;
     }
+
+    /**
+     * The id of the choice the student picked on a multiple choice step, or
+     * null when the step is answered by selecting a model component instead.
+     */
+    private Integer selectedChoiceId;
+
+    public Integer getSelectedChoiceId() {
+        return selectedChoiceId;
+    }
+
+    public void setSelectedChoiceId(Integer selectedChoiceId) {
+        this.selectedChoiceId = selectedChoiceId;
+    }
 }

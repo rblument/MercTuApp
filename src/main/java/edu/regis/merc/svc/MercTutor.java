@@ -32,6 +32,7 @@ import edu.regis.merc.model.Problem;
 import edu.regis.merc.model.RepresentationKind;
 import edu.regis.merc.model.SignInRequest;
 import edu.regis.merc.model.Step;
+import edu.regis.merc.model.StepChoice;
 import edu.regis.merc.model.Student;
 import edu.regis.merc.model.StudentModel;
 import edu.regis.merc.model.Task;
@@ -56,6 +57,16 @@ public class MercTutor implements TutorSvc {
      * The id of the default course taught by this tutor.
      */
     private static final int DEFAULT_COURSE_ID = 0;
+
+    /**
+     * The reply to a wrong answer that has no feedback of its own.
+     */
+    private static final String TRY_AGAIN = "Not quite. Please try again or request a hint.";
+
+    /**
+     * Follows a wrong choice's own feedback.
+     */
+    private static final String TRY_AGAIN_SHORT = "Please try again or request a hint.";
 
     /**
      * Handler for logging non-exception messages from this class versus thrown
@@ -544,16 +555,34 @@ public class MercTutor implements TutorSvc {
         if (current == null) {
             return new TutorReply(":ERR", "The requested step is no longer current or is already finished. Sign in again to resume.");
         }
-        StepData answer = gson.fromJson(current.getStep().getData(), StepData.class);
-        if (answer == null || answer.correctComponentId == null) {
+        Integer answer = answerToReveal(current.getStep());
+        if (answer == null) {
             return new TutorReply(":ERR", "This step does not have answer data configured.");
         }
 
         TutorReply reply = advanceProgress(current, presentedToken, null);
         if (!":ERR".equals(reply.getStatus())) {
-            reply.setRevealedAnswerId(answer.correctComponentId);
+            reply.setRevealedAnswerId(answer);
         }
         return reply;
+    }
+
+    /**
+     * Return the id that Show Answer reveals for the given step: the correct
+     * choice on a multiple choice step, otherwise (a selection step) the
+     * component the step expects, exactly as before multiple choice existed.
+     *
+     * @param step the step being revealed
+     * @return the answer's id, or null if the step has no answer configured
+     */
+    private Integer answerToReveal(Step step) {
+        if (step.isMultipleChoice()) {
+            StepChoice correct = step.correctChoice();
+            return correct == null ? null : correct.getId();
+        }
+
+        StepData answer = gson.fromJson(step.getData(), StepData.class);
+        return answer == null ? null : answer.correctComponentId;
     }
 
     private TutorReply completedStep(String jsonObj, String token) {
@@ -565,6 +594,12 @@ public class MercTutor implements TutorSvc {
         PendingStep pendingStep = requestedOccurrence(payload);
         if (pendingStep == null) return staleStep();
         if (pendingStep.getIncorrectAttempts() >= maxIncorrectAttempts) return attemptsExhausted();
+
+        // Multiple choice steps are graded against their choices, under the same
+        // attempt limit. Every other step is a selection step, graded below.
+        if (pendingStep.getStep().isMultipleChoice()) {
+            return completedChoiceStep(pendingStep, payload, token);
+        }
         if (payload.getRepresentation() == null || payload.getSelectedComponentId() == null) {
             return new TutorReply(":ERR", "Select an answer before submitting.");
         }
@@ -600,16 +635,86 @@ public class MercTutor implements TutorSvc {
         if (isCorrect(expectedData, payload)) {
             return advanceProgress(pendingStep, token, maxIncorrectAttempts);
         }
+        return recordIncorrectAttempt(pendingStep, token, null);
+    }
+
+    /**
+     * Grade the answer to a multiple choice step, which the caller has
+     * already confirmed is the session's current, unfinished step with
+     * attempts remaining.
+     *
+     * A wrong choice that carries feedback gets that feedback, so the student
+     * hears why that answer is wrong rather than only that it is. A wrong
+     * choice uses up an attempt, as a wrong selection does.
+     *
+     * @param pendingStep the session's current step
+     * @param payload the answer the client sent
+     * @param token the token the request was authenticated with
+     * @return Incorrect, AttemptsExceeded, an advance status, or ":ERR"
+     */
+    private TutorReply completedChoiceStep(PendingStep pendingStep, StudentPayload payload, String token) {
+        Step step = pendingStep.getStep();
+
+        if (step.correctChoice() == null) {
+            LOGGER.log(Level.WARNING, "Multiple choice step {0} has no correct choice", step.getId());
+            return new TutorReply(":ERR", "Unable to grade this step.");
+        }
+        if (payload.getSelectedChoiceId() == null) {
+            return new TutorReply(":ERR", "Choose one of the answers before submitting.");
+        }
+
+        if (isCorrectChoice(step, payload)) {
+            return advanceProgress(pendingStep, token, maxIncorrectAttempts);
+        }
+        StepChoice chosen = step.findChoiceById(payload.getSelectedChoiceId());
+        String feedback = chosen == null ? null : chosen.getFeedback();
+        return recordIncorrectAttempt(pendingStep, token, feedback == null || feedback.isBlank() ? null : feedback);
+    }
+
+    /**
+     * Use up one of the step's attempts for a wrong answer and tell the
+     * student how many remain.
+     *
+     * @param pendingStep the session's current step
+     * @param token the token the request was authenticated with
+     * @param feedback why the answer is wrong, shown before the usual reply,
+     *        or null if there is nothing particular to say
+     * @return Incorrect, AttemptsExceeded once the last attempt is used, or ":ERR"
+     */
+    private TutorReply recordIncorrectAttempt(PendingStep pendingStep, String token, String feedback) {
         try {
             SessionSvc.StepUsage usage = sessionSvc().consumeStepAllowance(session.getId(), pendingStep, token,
                     SessionSvc.StepCounter.INCORRECT_ATTEMPTS, maxIncorrectAttempts);
             if (usage.used() < 0) return staleStep();
-            if (usage.used() >= maxIncorrectAttempts) return attemptsExhausted();
-            return allowanceReply("Incorrect", "Not quite. Please try again or request a hint.",
+            if (usage.used() >= maxIncorrectAttempts) {
+                TutorReply exhausted = attemptsExhausted();
+                if (feedback != null) exhausted.setData(feedback + "\n\n" + exhausted.getData());
+                return exhausted;
+            }
+            return allowanceReply("Incorrect", feedback == null ? TRY_AGAIN : feedback + "\n\n" + TRY_AGAIN_SHORT,
                     maxIncorrectAttempts - usage.used());
         } catch (NonRecoverableException ex) {
             return createError("Unable to save the incorrect attempt.", ex);
         }
+    }
+
+    /**
+     * Decide whether a submitted choice answers a multiple choice step.
+     *
+     * A choice id the step does not offer is wrong rather than an error, the
+     * same way a component id the step does not expect is.
+     *
+     * @param step the multiple choice step, as loaded on the server
+     * @param submitted the answer the client sent
+     * @return true if the student picked a correct choice
+     */
+    static boolean isCorrectChoice(Step step, StudentPayload submitted) {
+        if (step == null || submitted == null || submitted.getSelectedChoiceId() == null) {
+            return false;
+        }
+
+        StepChoice chosen = step.findChoiceById(submitted.getSelectedChoiceId());
+        return chosen != null && chosen.isCorrect();
     }
 
     private TutorReply advanceProgress(PendingStep finished, String presentedToken, Integer attemptLimit) {

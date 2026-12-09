@@ -13,6 +13,7 @@
 package edu.regis.merc.model;
 
 import java.util.ArrayList;
+import java.util.List;
 
 /**
  * A user interface gesture/event performed by a student, as part of a Task.
@@ -74,6 +75,12 @@ public class Step extends TitledModel {
     private String data;
 
     /**
+     * The answers offered on a multiple choice step, in the order they are
+     * listed, or empty on any other kind of step.
+     */
+    private ArrayList<StepChoice> choices;
+
+    /**
      * Instantiate this step with the given information.
      *
      * @param id
@@ -88,6 +95,8 @@ public class Step extends TitledModel {
         exercisedComponentIds = new ArrayList<>();
 
         hints = new ArrayList<>();
+
+        choices = new ArrayList<>();
 
         //this.subType = subType;
 
@@ -190,6 +199,69 @@ public class Step extends TitledModel {
 
     public void setData(String data) {
         this.data = data;
+    }
+
+    /**
+     * Whether the student answers this step by picking one of its choices,
+     * rather than by selecting a component of a computational model.
+     *
+     * @return true for a multiple choice step
+     */
+    public boolean isMultipleChoice() {
+        return studentAction == StudentActionKind.MULTIPLE_CHOICE;
+    }
+
+    /**
+     * Return the answers offered on this step, in the order they are listed.
+     *
+     * Gson builds a Step without running its constructor, so a step read from
+     * JSon that carried no choices has a null list; that reads as empty here.
+     *
+     * @return the choices, empty unless this is a multiple choice step
+     */
+    public List<StepChoice> getChoices() {
+        return choices == null ? List.of() : choices;
+    }
+
+    public void setChoices(ArrayList<StepChoice> choices) {
+        this.choices = choices;
+    }
+
+    public void addChoice(StepChoice choice) {
+        if (choices == null) {
+            choices = new ArrayList<>();
+        }
+        choices.add(choice);
+    }
+
+    /**
+     * Return the choice on this step with the given id.
+     *
+     * @param choiceId the database id of the choice
+     * @return the choice, or null if this step offers no choice with that id
+     */
+    public StepChoice findChoiceById(int choiceId) {
+        for (StepChoice choice : getChoices()) {
+            if (choice.getId() == choiceId) {
+                return choice;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Return the choice that answers this step. Only meaningful on the
+     * server: correctness is transient, so on the client this is always null.
+     *
+     * @return the first correct choice, or null if none is marked correct
+     */
+    public StepChoice correctChoice() {
+        for (StepChoice choice : getChoices()) {
+            if (choice.isCorrect()) {
+                return choice;
+            }
+        }
+        return null;
     }
 }
 

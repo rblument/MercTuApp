@@ -17,6 +17,9 @@ import edu.regis.merc.model.LCExpression;
 import edu.regis.merc.model.PendingStep;
 import edu.regis.merc.model.PendingTask;
 import edu.regis.merc.model.RepresentationKind;
+import edu.regis.merc.model.Step;
+import edu.regis.merc.model.StepChoice;
+import edu.regis.merc.model.Task;
 import edu.regis.merc.model.TutoringSession;
 
 import edu.regis.merc.svc.ClientRequest;
@@ -47,6 +50,32 @@ public class TutoringSessionView extends GPanel {
     private TuringMachineView turingMachineView;
     private MuRecView muRecView;
     private LambdaCalcView lambdaCalcView;
+
+    /**
+     * The background lesson for the current task, in a full-height column on
+     * the left of the models.
+     */
+    private InstructionPanel instructionPanel;
+
+    /**
+     * The answers offered on a multiple choice step, under the tutor's prompt.
+     * Hidden on selection steps.
+     */
+    private MultipleChoiceView choiceView;
+
+    /**
+     * The width the lesson column starts at.
+     */
+    private static final int LESSON_COLUMN_WIDTH = 340;
+
+    /**
+     * The share of any extra width the lesson column takes when the window
+     * grows; the models take the rest.
+     */
+    private static final double LESSON_RESIZE_WEIGHT = 0.3;
+
+    // Horizontal split (lesson | everything else)
+    private JSplitPane lessonSplit;
 
     private JButton showAnswerButton;
 
@@ -180,12 +209,69 @@ public class TutoringSessionView extends GPanel {
                     default -> "Moving to the next step.";
                 };
                 TutoringSession previous = model;
-                showAnswer.accept("The correct component ID is: " + reply.getRevealedAnswerId() + ".\n" + outcome);
+                showAnswer.accept(revealedAnswer(reply.getRevealedAnswerId()) + "\n" + outcome);
                 if (model == previous) setModel(updated);
                 return true;
             default:
                 return false;
         }
+    }
+
+    /**
+     * Describe the answer Show Answer revealed for the step on screen: the
+     * correct choice's text on a multiple choice step, otherwise the id of
+     * the component the selection step expected.
+     *
+     * @param answerId the id the server revealed
+     * @return the sentence that tells the student the answer
+     */
+    private String revealedAnswer(int answerId) {
+        PendingStep current = currentStepOf(model);
+        Step step = current == null ? null : current.getStep();
+
+        if (step != null && step.isMultipleChoice()) {
+            StepChoice choice = step.findChoiceById(answerId);
+            if (choice != null) {
+                return "The correct answer is: " + choice.getText();
+            }
+        }
+        return "The correct component ID is: " + answerId + ".";
+    }
+
+    /**
+     * Return the step the given session is on.
+     *
+     * @param session a session, possibly null or with no tasks
+     * @return its current step, or null if it has none
+     */
+    private static PendingStep currentStepOf(TutoringSession session) {
+        if (session == null || session.getTasks() == null || session.getTasks().isEmpty()) {
+            return null;
+        }
+        PendingTask task = session.currentTask();
+        return task == null ? null : task.currentStep();
+    }
+
+    /**
+     * Whether the step on screen is answered by picking a choice rather than
+     * by selecting a model component.
+     */
+    private boolean isMultipleChoiceStep() {
+        PendingStep current = currentStepOf(model);
+        return current != null && current.getStep() != null && current.getStep().isMultipleChoice();
+    }
+
+    /**
+     * Show the current task's lesson as it stands on the current step, and the
+     * step's choices if it is a multiple choice step.
+     */
+    private void showLessonAndChoices() {
+        PendingStep current = currentStepOf(model);
+        Step step = current == null ? null : current.getStep();
+        Task task = current == null ? null : model.currentTask().getTask();
+
+        instructionPanel.showLesson(task, step == null ? 0 : step.getSequenceIndex());
+        choiceView.showChoices(step != null && step.isMultipleChoice() ? step.getChoices() : null);
     }
 
     /** Return the model currently displayed in this view. */
@@ -212,6 +298,10 @@ public class TutoringSessionView extends GPanel {
         // for the previous step would still be submitted against this one.
         selectedRepresentation = null;
         selectedComponentId = -1;
+
+        // Also clears the choices, so a choice picked on the previous step is
+        // never submitted against this one.
+        showLessonAndChoices();
 
         if (model == null) return;
 
@@ -245,6 +335,12 @@ public class TutoringSessionView extends GPanel {
         muRecView = new MuRecView();
         lambdaCalcView = new LambdaCalcView();
 
+        instructionPanel = new InstructionPanel();
+        // A split pane starts each side at its preferred size, and the wrapped
+        // lesson text would otherwise ask for as much width as it is long.
+        instructionPanel.setPreferredSize(
+                new Dimension(LESSON_COLUMN_WIDTH, instructionPanel.getPreferredSize().height));
+
         // A step is answered with one component in one representation, so
         // selecting in either panel releases the other and records what was
         // chosen. clearSelection does not notify a listener, so this does not
@@ -276,6 +372,9 @@ public class TutoringSessionView extends GPanel {
     private void initMercTutorPanel() {
 
         tutorView = new TutorView();
+
+        choiceView = new MultipleChoiceView();
+        tutorView.setAnswerArea(choiceView);
 
         mercTutorPanel = new JPanel(new BorderLayout());
         mercTutorPanel.add(tutorView, BorderLayout.CENTER);
@@ -322,9 +421,16 @@ public class TutoringSessionView extends GPanel {
         submitButton.addActionListener(e -> {
             PendingStep step = currentStep();
             if (!isTutoringActive(step) || Integer.valueOf(0).equals(step.getAttemptsRemaining())) return;
-            if (selectedRepresentation != null) {
-                System.out.println("Submitting answer for ID: " + selectedComponentId
-                        + " in " + selectedRepresentation.name());
+
+            // A multiple choice step is answered with the picked choice; any
+            // other step with the component selected in a model, as before.
+            boolean multipleChoice = isMultipleChoiceStep();
+            Integer selectedChoiceId = multipleChoice ? choiceView.getSelectedChoiceId() : null;
+
+            if (multipleChoice ? selectedChoiceId != null : selectedRepresentation != null) {
+                System.out.println(multipleChoice
+                        ? "Submitting choice ID: " + selectedChoiceId
+                        : "Submitting answer for ID: " + selectedComponentId + " in " + selectedRepresentation.name());
 
                 ClientRequest request = new ClientRequest(ServerRequestType.COMPLETED_STEP);
                 request.setUserId(model.getStudent().getAccount().getUserId());
@@ -334,8 +440,12 @@ public class TutoringSessionView extends GPanel {
 
                 StudentPayload payload = new StudentPayload(currentStepId);
                 payload.setPendingStepId(step.getId());
-                payload.setRepresentation(selectedRepresentation);
-                payload.setSelectedComponentId(selectedComponentId);
+                if (multipleChoice) {
+                    payload.setSelectedChoiceId(selectedChoiceId);
+                } else {
+                    payload.setRepresentation(selectedRepresentation);
+                    payload.setSelectedComponentId(selectedComponentId);
+                }
                 request.setData(gson.toJson(payload));
 
                 TutorReply reply = tutorRequests.apply(request);
@@ -379,7 +489,8 @@ public class TutoringSessionView extends GPanel {
                             JOptionPane.ERROR_MESSAGE);
                 }
             } else {
-                JOptionPane.showMessageDialog(this, "Please select a component first.");
+                JOptionPane.showMessageDialog(this,
+                        multipleChoice ? "Please choose an answer first." : "Please select a component first.");
             }
         });
 
@@ -447,11 +558,15 @@ public class TutoringSessionView extends GPanel {
         mainSplit = new JSplitPane(JSplitPane.VERTICAL_SPLIT, turingMachineView, bottomVerticalSplit);
         mainSplit.setResizeWeight(0.5);
         mainSplit.setContinuousLayout(true);
+
+        lessonSplit = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, instructionPanel, mainSplit);
+        lessonSplit.setResizeWeight(LESSON_RESIZE_WEIGHT);
+        lessonSplit.setContinuousLayout(true);
     }
 
     private void layoutComponents() {
         setLayout(new BorderLayout());
-        add(mainSplit, BorderLayout.CENTER);
+        add(lessonSplit, BorderLayout.CENTER);
 
         SwingUtilities.invokeLater(() -> {
             mainSplit.setDividerLocation(0.5);
@@ -558,8 +673,7 @@ public class TutoringSessionView extends GPanel {
     }
 
     private PendingStep currentStep() {
-        if (model == null || model.getTasks() == null || model.getTasks().isEmpty()) return null;
-        return model.currentTask().currentStep();
+        return currentStepOf(model);
     }
 
     void applyAllowance(TutorReply reply, boolean hint) {
